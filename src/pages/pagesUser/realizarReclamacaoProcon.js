@@ -1,12 +1,14 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ref, push, get } from 'firebase/database';
 import pdfMake from 'pdfmake/build/pdfmake';
 import pdfFonts from 'pdfmake/build/vfs_fonts';
-
 import { useAuth } from '../../contexts/FirebaseAuthContext';
-import { db } from '../../firebase';
+import { firestore } from "../../services/firebaseApi.js";
 import Sidebar from '../../components/Sidebar'; // Importa o componente Sidebar real
+import { collection, addDoc, doc, getDoc, serverTimestamp, setDoc } from "../../services/firebaseApi.js";
+import { uploadFileToStorage } from '../../utils/firebaseStorageUtils'; // Função para upload de arquivos
+import { useSystemControl } from '../../contexts/SystemControlContext';
+import { LiaArrowLeftSolid, LiaShieldAltSolid } from 'react-icons/lia';
 
 pdfMake.vfs = pdfFonts.vfs;
 
@@ -51,6 +53,7 @@ const AddProducts = () => {
 
     const navigate = useNavigate();
     const { currentUser: user, loading: loadingAuth } = useAuth(); // Usando o hook de autenticação
+    const { settings } = useSystemControl();
 
     const handleMenuItemClick = (path) => {
         navigate(path);
@@ -66,12 +69,12 @@ const AddProducts = () => {
             return;
         }
 
-        // Busca os dados do perfil do usuário no Realtime Database
-        const userRef = ref(db, 'users/' + userId);
+        // Busca os dados do perfil do usuário no Firestore
         try {
-            const snapshot = await get(userRef);
+            const userRef = doc(firestore, 'users', userId);
+            const snapshot = await getDoc(userRef);
             if (snapshot.exists()) {
-                const userData = snapshot.val();
+                const userData = snapshot.data();
                 // Carrega todos os dados do perfil do usuário
                 setLoggedInUserData({ ...userData, uid: userId, email: user.email });
             } else {
@@ -114,28 +117,9 @@ const AddProducts = () => {
             return true;
         });
 
-        const filePromises = validatedFiles.map((file) => {
-            return new Promise((resolve, reject) => {
-                const reader = new FileReader();
-                reader.onload = (event) => {
-                    resolve({
-                        name: file.name,
-                        type: file.type,
-                        data: event.target.result, // Base64
-                    });
-                };
-                reader.onerror = (error) => reject(error);
-                reader.readAsDataURL(file);
-            });
-        });
-
-        Promise.all(filePromises)
-            .then((data) => {
-                setFileData(data);
-                setFileCount(validatedFiles.length);
-                setFileErrors(errors);
-            })
-            .catch((error) => console.error('Erro ao converter arquivos:', error));
+        setFileData(validatedFiles);
+        setFileCount(validatedFiles.length);
+        setFileErrors(errors);
     };
 
     const buscarEmpresaPorCnpj = async () => {
@@ -254,26 +238,49 @@ const AddProducts = () => {
             tipo: loggedInUserData?.tipo || 'Cidadão',
         };
 
+        // Fazer o upload dos arquivos pro Storage
+        const uploadPromises = fileData.map(async (file) => {
+            const folderPath = `procon-atendimentos/${userId}/anexos`;
+            const uploadResult = await uploadFileToStorage(file, folderPath);
+            return {
+                name: file.name,
+                type: file.type,
+                url: uploadResult.url,
+                data: uploadResult.url // Mantemos 'data' como fallback para visualizadores antigos
+            };
+        });
+        
+        const anexosProcessados = await Promise.all(uploadPromises);
+
         // Objeto com todos os dados a serem salvos no Realtime Database
         const reclamacaoDataFinal = {
             ...reclamacaoFormData,
             protocolo: protocolo,
             companyName: empresaInfo?.razao_social || '',
             cnpjEmpresaReclamada: empresaInfo?.cnpj || reclamacaoFormData.cnpj,
-            arquivos: fileData,
+            arquivos: anexosProcessados, // Array de {name, type, url}
+            userId: userId, // Adiciona o userId no nível raiz do objeto
             createdAt: timestamp,
+            status: 'Em Análise',
             userDataAtTimeOfComplaint: dadosUsuarioParaSalvar, // Salva o objeto completo do usuário
         };
 
         try {
-            // Envia os dados para o nó 'denuncias-procon' no Realtime Database
-            await push(ref(db, 'denuncias-procon'), reclamacaoDataFinal);
+            await Promise.all([
+                addDoc(collection(firestore, 'procon-atendimentos'), reclamacaoDataFinal),
+                setDoc(doc(firestore, 'procon-consumidores', userId), {
+                    ...dadosUsuarioParaSalvar,
+                    userId,
+                    origem: 'portal',
+                    updatedAt: serverTimestamp(),
+                }, { merge: true }),
+            ]);
 
             gerarPDF(protocolo, loggedInUserData, reclamacaoFormData, empresaInfo);
             alert(`Reclamação registrada com sucesso! Protocolo: ${protocolo}`);
 
             setFileInputKey(Date.now());
-            navigate('/dashboard');
+            navigate('/procon-atendimentos');
         } catch (error) {
             console.error('Erro ao enviar reclamação para o Firebase:', error);
             alert('Erro ao registrar reclamação. Tente novamente.');
@@ -285,26 +292,13 @@ const AddProducts = () => {
     return (
         <div className="dashboard-layout">
             <Sidebar onItemClick={handleMenuItemClick} />
-            <div className="dashboard-content">
+            <div className="dashboard-content procon-citizen-page">
 
                 {/* Cabeçalho da Imagem */}
-                <header className="page-header-container">
-                    <div className="header-title-section">
-                        <h1>Câmara Municipal de Pacatuba</h1>
-                        <p>Procon - Realizar Reclamação</p>
-                    </div>
-
-                    <div className="user-profile">
-                        <div className="user-text">
-                            <p className="user-name-display">{loggedInUserData?.nome || user?.email}</p>
-                            <p className="user-type-display">{loggedInUserData?.tipo || 'Cidadão'}</p>
-                        </div>
-                        <div className="user-avatar"></div> {/* Círculo Azul */}
-                    </div>
-                </header>
+                <header className="procon-citizen-hero compact"><div><span><LiaShieldAltSolid /> Defesa do consumidor</span><h1>Nova reclamação</h1><p>Registre sua solicitação no PROCON da {settings.tenant?.shortName}.</p></div><button onClick={() => navigate('/procon')}><LiaArrowLeftSolid /> Voltar</button></header>
 
                 {/* Contêiner da Reclamação */}
-                <div className="form-container-tabs">
+                <div className="form-container-tabs procon-complaint-form">
                     <div className="tabs-header">
                         <button
                             className={`tab-button ${activeTab === 1 ? 'active' : ''}`}

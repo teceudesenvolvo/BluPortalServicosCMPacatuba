@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { Splide, SplideSlide } from '@splidejs/react-splide';
-import { db } from '../firebase'; // Importa a configuração do DB
-import { ref, query, orderByChild, equalTo, get } from 'firebase/database'; // Importa funções do Realtime Database
-import { LiaUser } from 'react-icons/lia'; // Ícone de usuário padrão
+import { collection, getDocs, query, orderBy } from "../services/firebaseApi.js";
+import { firestore } from "../services/firebaseApi.js";
+import { LiaArrowRightSolid, LiaUser, LiaUsersSolid } from 'react-icons/lia';
+import { useSystemControl } from '../contexts/SystemControlContext';
+import { fetchLegislativeCouncilors } from '../utils/legislativeCouncilors';
 
 // Componente: Card do Vereador (agora parte deste módulo)
 const VereadorCard = ({ nome, nomeParlamentar, foto }) => (
@@ -15,22 +17,28 @@ const VereadorCard = ({ nome, nomeParlamentar, foto }) => (
             )}
         </div>
         <div className="vereador-info">
-            <p className="vereador-nome">{nome}</p>
-            <p className="vereador-titulo">{nomeParlamentar}</p>
+            <span className="vereador-kicker">Mandato legislativo</span>
+            <h4 className="vereador-nome">{nome}</h4>
+            <p className="vereador-titulo">{nomeParlamentar || 'Vereador(a)'}</p>
         </div>
+        <span className="vereador-card-mark" aria-hidden="true">
+            <LiaArrowRightSolid />
+        </span>
     </div>
 );
 
 // Função para garantir que o avatar seja uma Data URL válida
-const getAvatarSrc = (avatarBase64) => {
-    if (!avatarBase64) return null;
-    if (avatarBase64.startsWith('data:image')) return avatarBase64;
+const getAvatarSrc = (src) => {
+    if (!src) return null;
+    if (src.startsWith('http')) return src;
+    if (src.startsWith('data:image')) return src;
     // Assume um formato padrão se o prefixo estiver faltando
-    return `data:image/jpeg;base64,${avatarBase64}`;
+    return `data:image/jpeg;base64,${src}`;
 };
 
 // Componente: Slider dos Vereadores
 const VereadoresSlider = () => {
+    const { settings } = useSystemControl();
     const [vereadores, setVereadores] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
@@ -39,35 +47,42 @@ const VereadoresSlider = () => {
         const fetchVereadores = async () => {
             setLoading(true);
             setError(null);
-            const usersRef = ref(db, 'users');
-            // Cria uma query para buscar usuários onde o campo 'tipo' é igual a 'Vereador'
-            const vereadoresQuery = query(usersRef, orderByChild('tipo'), equalTo('Vereador'));
 
             try {
-                const snapshot = await get(vereadoresQuery);
-                if (snapshot.exists()) {
-                    const vereadoresData = [];
-                    // O snapshot retorna um objeto, então iteramos para criar um array
-                    snapshot.forEach(childSnapshot => {
-                        vereadoresData.push({
-                            id: childSnapshot.key,
-                            ...childSnapshot.val()
-                        });
-                    });
-                    setVereadores(vereadoresData);
+                const externalCouncilors = await fetchLegislativeCouncilors(settings);
+                if (externalCouncilors) {
+                    setVereadores(externalCouncilors);
+                    return;
+                }
+                const vereadoresRef = collection(firestore, 'vereadores');
+                const q = query(vereadoresRef, orderBy('name', 'asc'));
+                const snapshot = await getDocs(q);
+                
+                if (!snapshot.empty) {
+                    const list = snapshot.docs.map(docSnap => ({
+                        id: docSnap.id,
+                        ...docSnap.data()
+                    }));
+                    setVereadores(list);
                 } else {
                     setVereadores([]); // Nenhum vereador encontrado
                 }
             } catch (err) {
-                setError('Falha ao carregar os dados dos vereadores.');
-                console.error("Erro ao buscar vereadores no Firebase:", err);
+                console.warn('Falha ao ler a API legislativa; usando o cadastro interno.', err);
+                try {
+                    const snapshot = await getDocs(query(collection(firestore, 'vereadores'), orderBy('name', 'asc')));
+                    setVereadores(snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() })));
+                } catch (fallbackError) {
+                    setError('Falha ao carregar os dados dos vereadores.');
+                    console.error('Erro ao buscar vereadores:', fallbackError);
+                }
             } finally {
                 setLoading(false);
             }
         };
 
         fetchVereadores();
-    }, []); // O array vazio garante que a busca ocorra apenas uma vez
+    }, [settings]);
 
     if (loading) {
         return <div className="loading-text">Carregando vereadores...</div>;
@@ -79,13 +94,16 @@ const VereadoresSlider = () => {
 
     const splideOptions = {
         type: 'slide',
-        perPage: 5,
-        gap: '0.5%',
-        padding: '2rem',
+        perPage: 3,
+        gap: '1rem',
+        padding: { left: '0.25rem', right: '0.25rem' },
         arrows: true,
         pagination: false,
+        drag: true,
+        speed: 650,
         breakpoints: {
-            1024: { perPage: 3 },
+            1180: { perPage: 3 },
+            980: { perPage: 2 },
             768: { perPage: 2, gap: '1rem' },
             480: { perPage: 1 },
         },
@@ -93,15 +111,22 @@ const VereadoresSlider = () => {
 
     return (
         <div className="vereadores-section">
-            <h3 className="section-title">Nossos Vereadores</h3>
+            <div className="vereadores-section-header">
+                <span className="vereadores-eyebrow">
+                    <LiaUsersSolid />
+                    Legislativo municipal
+                </span>
+                <h3 className="section-title">Nossos Vereadores</h3>
+                <p>Conheça os representantes que compõem a Câmara Municipal de Pacatuba.</p>
+            </div>
             {vereadores && Array.isArray(vereadores) && vereadores.length > 0 && (
-            <Splide options={splideOptions}>  
+            <Splide options={splideOptions} className="vereadores-splide">  
                 {vereadores.map((v, index) => (
                     <SplideSlide key={index}>
                         <VereadorCard
                             nome={v.name} // Campo 'name' do Firebase
-                            nomeParlamentar={v.tipo} // Campo 'tipo' (será 'Vereador')
-                            foto={getAvatarSrc(v.avatarBase64)} // Campo 'avatarBase64' para a foto
+                            nomeParlamentar={v.cargo} // Campo 'tipo' (será 'Vereador')
+                            foto={getAvatarSrc(v.avatarUrl || v.avatarBase64)} // Prioriza a URL do Storage
                         />
                     </SplideSlide>
                 ))}

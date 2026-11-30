@@ -13,9 +13,33 @@
 
 # misc
 .DS_Store
-.env.development.local
-.env.test.local
-.env.production.local
+# Firebase CLI targets are specific to each Câmara.
+.firebaserc
+# Local root installation settings generated from the tenant config.
+/tenants/pacatuba/tenant.config.json
+/tenants/pacatuba/logo-pacatuba.png
+/tenants/pacatuba/logo-pacatuba-azul.png
+/tenants/pacatuba/fachada-cm.jpg
+/tenants/pacatuba/fachada2-cm.jpg
+/src/config.js
+/src/config/systemModules.js
+/src/pages/Cadastro.js
+/src/pages/NoticiaDetalhe.js
+/src/pages/pagesAdmin/AdminNoticiasSite.js
+/src/pages/pagesAdmin/PainelAtendimento.js
+/src/pages/pagesAdmin/RecepcaoAtendimento.js
+/src/pages/pagesUser/BalcaoCidadao.js
+/src/pages/pagesUser/NovoAtendimentoJuridico.js
+/src/pages/pagesUser/NovoBalcaoCidadao.js
+/src/pages/pagesUser/Piel.js
+/src/pages/pagesUser/Procuradoria.js
+/src/pages/pagesUser/TvCamara.js
+/src/utils/printReport.js
+/src/utils/receptionWelcomeEmail.js
+# Environment files are configured per local clone or Vercel project.
+.env
+.env.*
+!.env.example
 
 npm-debug.log*
 yarn-debug.log*

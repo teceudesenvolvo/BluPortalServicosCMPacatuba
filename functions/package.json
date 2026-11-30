@@ -1,0 +1,32 @@
+{
+  "name": "functions",
+  "description": "Cloud Functions for Firebase",
+  "private": true,
+  "main": "index.js",
+  "engines": {
+    "node": "22"
+  },
+  "scripts": {
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "serve": "firebase emulators:start --only functions",
+    "shell": "firebase functions:shell",
+    "start": "npm run shell",
+    "deploy": "firebase deploy --only functions",
+    "deploy:safe-youtube-support": "firebase deploy --only functions:invokeYoutubeFunction,functions:notifyNewsNow,functions:getYoutubeOAuthUrl,functions:updateYoutubeRefreshToken",
+    "deploy:neutralize-youtube-support-schedules": "firebase deploy --only functions:atualizarPlaylistYoutubeAutomatico,functions:renovarWebhookYoutubeAutomatico,functions:verificarVideosTvCamaraAutomatico",
+    "logs": "firebase functions:log"
+  },
+  "dependencies": {
+    "@google-cloud/logging": "^11.2.0",
+    "@google-cloud/secret-manager": "^6.2.0",
+    "firebase-admin": "^13.7.0",
+    "firebase-functions": "^7.1.1",
+    "google-auth-library": "^10.6.1",
+    "nodemailer": "^6.10.1"
+  },
+  "devDependencies": {
+    "eslint": "^8.57.0",
+    "eslint-config-google": "^0.14.0"
+  }
+}

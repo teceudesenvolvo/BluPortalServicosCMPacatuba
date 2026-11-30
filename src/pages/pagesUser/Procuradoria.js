@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/FirebaseAuthContext';
-import { db } from '../../firebase';
+import { firestore } from "../../services/firebaseApi.js";
 import Sidebar from '../../components/Sidebar';
-import { ref, get, query, orderByChild, equalTo, onValue } from 'firebase/database';
+import { callFirebaseFunction, collection, query, where, onSnapshot, doc, getDoc } from "../../services/firebaseApi.js";
+import { SectorAppointment } from '../../components/SectorScheduling';
 
 // Ícones
 import { LiaPlusSolid, LiaTimesSolid, LiaShieldAltSolid, LiaExclamationTriangleSolid } from "react-icons/lia";
@@ -32,6 +33,8 @@ const SolicitacaoModal = ({ solicitacao, onClose }) => {
                     <div className="detail-item"><strong>Assunto:</strong> {dadosSolicitacao?.assunto || 'N/A'}</div>
                     <div className="detail-item"><strong>Descrição:</strong></div>
                     <p className="detail-description">{dadosSolicitacao?.descricao || 'N/A'}</p>
+                    {status === 'Agendado' && <div className="appointment-confirmed"><strong>Agendamento:</strong> {solicitacao.appointmentDate} às {solicitacao.appointmentTime}</div>}
+                    {status === 'Agendamento Liberado' && <SectorAppointment collectionName="procuradoria-mulher" configCollection="procuradoria-config" request={solicitacao} sectorLabel="Procuradoria da Mulher" />}
                 </div>
             </div>
         </div>
@@ -42,6 +45,8 @@ const getStatusClass = (status) => {
     switch (status) {
         case 'Recebida': return 'status-pending';
         case 'Em Acolhimento': return 'status-in-progress';
+        case 'Agendamento Liberado': return 'status-in-progress';
+        case 'Agendado': return 'status-in-progress';
         case 'Encaminhada': return 'status-in-progress';
         case 'Concluída': return 'status-completed';
         default: return '';
@@ -56,42 +61,64 @@ const Procuradoria = () => {
     const [error, setError] = useState('');
     const [loggedInUserData, setLoggedInUserData] = useState(null);
     const [selectedSolicitacao, setSelectedSolicitacao] = useState(null);
+    const [panicSubmitting, setPanicSubmitting] = useState(false);
 
     const handlePanicClick = async () => {
+        if (panicSubmitting || !currentUser) return;
         if (!window.confirm("Tem certeza que deseja acionar o botão de pânico? Uma mensagem de ajuda será preparada para envio.")) {
             return;
         }
 
-        // 1. Buscar o contato de emergência
-        const configRef = ref(db, `procuradoria-mulher-btn-panico/${currentUser.uid}`);
-        const snapshot = await get(configRef);
-
-        if (!snapshot.exists() || !snapshot.val().telefone) {
-            alert("Você precisa configurar um telefone de confiança primeiro. Vá para 'Configurar Botão de Pânico'.");
-            navigate('/procuradoria/panico-config');
-            return;
-        }
-        const telefoneContato = snapshot.val().telefone;
-
-        // 2. Obter a localização
-        if (!navigator.geolocation) {
-            alert("Geolocalização não é suportada pelo seu navegador.");
-            return;
-        }
-
-        navigator.geolocation.getCurrentPosition(
-            (position) => {
-                const { latitude, longitude } = position.coords;
-                const mapsLink = `https://www.google.com/maps?q=${latitude},${longitude}`;
-                const mensagem = `SOCORRO! Preciso de ajuda urgente. Minha localização aproximada é: ${mapsLink}`;
-                
-                // 3. Abrir o app de SMS
-                window.location.href = `sms:${telefoneContato}?body=${encodeURIComponent(mensagem)}`;
-            },
-            () => {
-                alert("Não foi possível obter sua localização. Verifique as permissões do navegador.");
+        setPanicSubmitting(true);
+        try {
+            let data = null;
+            try {
+                const configRef = doc(firestore, 'procuradoria-mulher-btn-panico', currentUser.uid);
+                const snapshot = await getDoc(configRef);
+                data = snapshot.exists() ? snapshot.data() : null;
+            } catch (configError) {
+                console.error('Não foi possível ler o telefone de confiança:', configError);
             }
-        );
+
+            const position = navigator.geolocation ? await new Promise(resolve => {
+                navigator.geolocation.getCurrentPosition(
+                    result => resolve(result.coords),
+                    () => resolve(null),
+                    { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 }
+                );
+            }) : null;
+            const latitude = position?.latitude ?? null;
+            const longitude = position?.longitude ?? null;
+            const mapsLink = position ? `https://www.google.com/maps?q=${latitude},${longitude}` : '';
+
+            let alertRegistered = false;
+            try {
+                await callFirebaseFunction('createPanicAlert', { latitude, longitude });
+                alertRegistered = true;
+            } catch (registrationError) {
+                console.error('Falha ao registrar alerta no painel:', registrationError);
+            }
+
+            if (!data?.telefone) {
+                alert(alertRegistered
+                    ? 'Alerta registrado e equipe da Procuradoria notificada. Para também avisar seu contato de confiança por SMS, configure um telefone na opção “Configurar Pânico”.'
+                    : 'Não foi possível registrar o alerta. Acione diretamente o serviço de emergência.');
+                if (!alertRegistered) return;
+                return;
+            }
+
+            const locationText = mapsLink ? ` Minha localização aproximada é: ${mapsLink}` : '';
+            const mensagem = `SOCORRO! Preciso de ajuda urgente.${locationText}`;
+            alert(alertRegistered
+                ? 'Alerta registrado e equipe da Procuradoria notificada. Agora será aberta a mensagem para seu contato de confiança. Toque em enviar no aplicativo de SMS.'
+                : 'Não foi possível registrar o alerta no painel. A mensagem para seu contato será aberta; toque em enviar e tente avisar a Procuradoria por outro meio.');
+            window.location.href = `sms:${data.telefone}?body=${encodeURIComponent(mensagem)}`;
+        } catch (panicError) {
+            console.error('Falha ao registrar alerta de pânico:', panicError);
+            alert('Não foi possível registrar o alerta no painel. Tente novamente ou acione diretamente o serviço de emergência.');
+        } finally {
+            setPanicSubmitting(false);
+        }
     };
 
     useEffect(() => {
@@ -102,41 +129,41 @@ const Procuradoria = () => {
             }
 
             setLoading(true);
-            try {
-                const solicitacoesRef = ref(db, 'procuradoria-mulher');
-                const q = query(solicitacoesRef, orderByChild('userId'), equalTo(currentUser.uid));
+            const solicitacoesRef = collection(firestore, 'procuradoria-mulher');
+            const q = query(solicitacoesRef, where('userId', '==', currentUser.uid));
 
-                onValue(q, (snapshot) => {
-                    const data = snapshot.val();
-                    if (data) {
-                        const solicitacoesList = Object.keys(data).map(key => ({
-                            id: key,
-                            ...data[key]
-                        })).sort((a, b) => b.dataSolicitacao - a.dataSolicitacao);
-                        setSolicitacoes(solicitacoesList);
-                    } else {
-                        setSolicitacoes([]);
-                    }
-                    setLoading(false);
-                });
+            const unsubscribe = onSnapshot(q, (snapshot) => {
+                const solicitacoesList = snapshot.docs.map(docSnap => ({
+                    id: docSnap.id,
+                    ...docSnap.data(),
+                    timestamp: docSnap.data().dataSolicitacao?.toMillis 
+                        ? docSnap.data().dataSolicitacao.toMillis() 
+                        : (docSnap.data().dataSolicitacao || 0)
+                })).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
 
-            } catch (err) {
-                console.error("Erro ao buscar solicitações:", err);
-                setError("Não foi possível carregar suas solicitações. Tente novamente mais tarde.");
+                setSolicitacoes(solicitacoesList);
                 setLoading(false);
-            }
+            }, (err) => {
+                console.error("Erro ao buscar solicitações:", err);
+                setError("Não foi possível carregar suas solicitações.");
+                setLoading(false);
+            });
+
+            return unsubscribe;
         };
 
-        fetchSolicitacoes();
+        const unsubscribe = fetchSolicitacoes();
+        return () => unsubscribe && unsubscribe();
     }, [currentUser, navigate]);
+
 
     const fetchUserProfile = useCallback(async () => {
         if (!currentUser) return;
-        const userRef = ref(db, 'users/' + currentUser.uid);
+        const userRef = doc(firestore, 'users', currentUser.uid);
         try {
-            const snapshot = await get(userRef);
+            const snapshot = await getDoc(userRef);
             if (snapshot.exists()) {
-                const userData = snapshot.val();
+                const userData = snapshot.data();
                 setLoggedInUserData({
                     nome: userData.name || currentUser.email,
                     tipo: userData.tipo || 'Cidadão',
@@ -181,7 +208,7 @@ const Procuradoria = () => {
                                     <LiaShieldAltSolid size={18} style={{ marginRight: '8px' }} />
                                     Configurar Pânico
                                 </button>
-                                <button className="btn-danger" onClick={handlePanicClick}>
+                                <button className="btn-danger" onClick={handlePanicClick} disabled={panicSubmitting}>
                                     <LiaExclamationTriangleSolid size={18} style={{ marginRight: '8px' }} />
                                     Botão de Pânico
                                 </button>

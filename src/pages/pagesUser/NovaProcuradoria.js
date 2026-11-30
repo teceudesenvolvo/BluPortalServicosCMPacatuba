@@ -2,8 +2,10 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/FirebaseAuthContext';
 import Sidebar from '../../components/Sidebar';
-import { db } from '../../firebase';
-import { ref, get, push, set, serverTimestamp } from 'firebase/database';
+import { firestore } from "../../services/firebaseApi.js";
+import { doc, getDoc, collection, addDoc, serverTimestamp } from "../../services/firebaseApi.js";
+import { uploadFileToStorage } from '../../utils/firebaseStorageUtils';
+import { printProtocolReceipt } from '../../utils/printReport';
 
 // Ícones
 import { LiaPaperPlane, LiaArrowLeftSolid } from "react-icons/lia";
@@ -34,11 +36,11 @@ const NovaProcuradoria = () => {
 
     const fetchUserProfile = useCallback(async () => {
         if (!currentUser) return;
-        const userRef = ref(db, 'users/' + currentUser.uid);
         try {
-            const snapshot = await get(userRef);
+            const userRef = doc(firestore, 'users', currentUser.uid);
+            const snapshot = await getDoc(userRef);
             if (snapshot.exists()) {
-                setLoggedInUserData(snapshot.val());
+                setLoggedInUserData(snapshot.data());
             }
         } catch (error) {
             console.error("Erro ao buscar perfil do usuário:", error);
@@ -60,18 +62,7 @@ const NovaProcuradoria = () => {
 
     const handleFileChange = (e) => {
         const files = Array.from(e.target.files);
-        const filePromises = files.map(file => {
-            return new Promise((resolve, reject) => {
-                const reader = new FileReader();
-                reader.onload = (event) => resolve({ name: file.name, type: file.type, data: event.target.result });
-                reader.onerror = (error) => reject(error);
-                reader.readAsDataURL(file);
-            });
-        });
-
-        Promise.all(filePromises)
-            .then(fileData => setAnexos(fileData))
-            .catch(err => setError("Erro ao processar arquivos."));
+        setAnexos(files); // Salva os arquivos pendentes
     };
 
     const handleSubmit = async (e) => {
@@ -100,14 +91,55 @@ const NovaProcuradoria = () => {
                 };
             }
 
-            const novaSolicitacaoRef = push(ref(db, 'procuradoria-mulher'));
+            // Realiza upload dos arquivos pro Firebase Storage
+            const anexosProcessados = [];
+            for (const file of anexos) {
+                const folderPath = `procuradoria-mulher/${currentUser ? currentUser.uid : 'anonimo'}/anexos`;
+                const uploadResult = await uploadFileToStorage(file, folderPath);
+                anexosProcessados.push({
+                    name: file.name,
+                    type: file.type,
+                    url: uploadResult.url
+                });
+            }
 
-            await set(novaSolicitacaoRef, {
-                dadosSolicitacao: { ...formData, anexos },
+            const payload = {
+                dadosSolicitacao: { ...formData, anexos: anexosProcessados },
                 dadosUsuario: dadosUsuarioParaSalvar,
                 userId: formData.identificacao === 'identificado' ? currentUser.uid : 'anonimo',
                 status: 'Recebida',
                 dataSolicitacao: serverTimestamp(),
+            };
+
+            const docRef = await addDoc(collection(firestore, 'procuradoria-mulher'), payload);
+
+            printProtocolReceipt({
+                title: 'Comprovante da Procuradoria da Mulher',
+                protocol: docRef.id,
+                status: payload.status,
+                createdAt: new Date(),
+                requester: {
+                    Identificação: dadosUsuarioParaSalvar.identificacao,
+                    Nome: dadosUsuarioParaSalvar.name,
+                    Email: dadosUsuarioParaSalvar.email,
+                    CPF: dadosUsuarioParaSalvar.cpf,
+                    Telefone: dadosUsuarioParaSalvar.phone,
+                },
+                beneficiary: {
+                    Setor: 'Procuradoria da Mulher',
+                },
+                details: {
+                    'Tipo de Atendimento': formData.tipoAtendimento,
+                    'Tipo de Violência': formData.tipoViolencia,
+                    Assunto: formData.assunto,
+                    Descrição: formData.descricao,
+                    'Data do Fato': formData.dataFato,
+                    'Nome do Agressor': formData.nomeAgressor,
+                    'Relação com o Agressor': formData.relacaoAgressor,
+                    'Relação com a Vítima': formData.relacaoVitima,
+                    'Endereço do Acontecimento': formData.enderecoAcontecimento,
+                    'Ponto de Referência': formData.pontoReferencia,
+                },
             });
 
             setSuccess('Sua solicitação foi enviada com sucesso e será tratada com sigilo e urgência. Você será redirecionada em breve.');

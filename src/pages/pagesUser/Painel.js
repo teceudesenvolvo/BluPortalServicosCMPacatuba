@@ -2,50 +2,121 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/FirebaseAuthContext'; // Para obter dados do usuário
 import Sidebar from '../../components/Sidebar'; 
-import { ref, get } from 'firebase/database'; // Importa o Realtime Database
-import { db } from '../../firebase'; // Importa a instância do db
+import { doc, getDoc } from "../../services/firebaseApi.js";
+import { firestore } from "../../services/firebaseApi.js";
+import { useSystemControl } from '../../contexts/SystemControlContext';
+import { APP_HOME_MODULE_IDS, DEFAULT_APP_HOME_MODULES, SYSTEM_MODULES } from '../../config/systemModules';
+import { canAccessModule } from '../../config/rolePermissions';
 import {
-    LiaBookOpenSolid,
+    LiaArrowRightSolid,
+    LiaBellSolid,
+    LiaIdCardSolid,
+    LiaInfoCircleSolid,
+    LiaLandmarkSolid,
     LiaBalanceScaleLeftSolid,
-    LiaUserFriendsSolid,
-    LiaUserAstronautSolid,
+    LiaGavelSolid,
+    LiaStoreSolid,
+    LiaHandshakeSolid,
+    LiaClipboardListSolid,
+    LiaCommentsSolid,
+    LiaNewspaperSolid,
+    LiaTvSolid,
+    LiaStarSolid,
+    LiaBullhornSolid,
     LiaFemaleSolid,
+    LiaUserTieSolid,
     LiaUsersSolid,
+    LiaGraduationCapSolid,
+    LiaShieldAltSolid,
+    LiaCogSolid,
+    LiaFileContractSolid,
+    LiaBoxesSolid,
+    LiaCouchSolid,
+    LiaToolsSolid,
+    LiaCarSideSolid,
 } from "react-icons/lia";
 
+const MODULE_PRESENTATION = {
+    esic: { icon: LiaInfoCircleSolid, accent: '#0f766e' },
+    agendaVereadores: { icon: LiaLandmarkSolid, accent: '#7c3aed' },
+    legislativo: { icon: LiaBalanceScaleLeftSolid, accent: '#0f4c81' },
+    juridico: { icon: LiaGavelSolid, accent: '#a16207' },
+    balcao: { icon: LiaStoreSolid, accent: '#025AA1' },
+    microempreendedor: { icon: LiaHandshakeSolid, accent: '#047857' },
+    recepcao: { icon: LiaClipboardListSolid, accent: '#c2410c' },
+    mensagens: { icon: LiaCommentsSolid, accent: '#0369a1' },
+    noticias: { icon: LiaNewspaperSolid, accent: '#be185d' },
+    tvCamara: { icon: LiaTvSolid, accent: '#b45309' },
+    avaliacoes: { icon: LiaStarSolid, accent: '#9333ea' },
+    ouvidoria: { icon: LiaBullhornSolid, accent: '#0f766e' },
+    procuradoria: { icon: LiaFemaleSolid, accent: '#6d28d9' },
+    vereadores: { icon: LiaUserTieSolid, accent: '#1d4ed8' },
+    piel: { icon: LiaUsersSolid, accent: '#0e7490' },
+    escolaParlamento: { icon: LiaGraduationCapSolid, accent: '#15803d' },
+    procon: { icon: LiaShieldAltSolid, accent: '#b91c1c' },
+    usuarios: { icon: LiaIdCardSolid, accent: '#475569' },
+    notificacoes: { icon: LiaCogSolid, accent: '#334155' },
+    contratos: { icon: LiaFileContractSolid, accent: '#0f766e' },
+    almoxarifado: { icon: LiaBoxesSolid, accent: '#b45309' },
+    patrimonio: { icon: LiaCouchSolid, accent: '#7c3aed' },
+    manutencao: { icon: LiaToolsSolid, accent: '#c2410c' },
+    frotas: { icon: LiaCarSideSolid, accent: '#0369a1' },
+    protocolo: { icon: LiaClipboardListSolid, accent: '#075da2' },
+};
+
 // --- Componente: Card de Serviço no Grid ---
-const ServiceCard = ({ icon, title, path, navigate }) => {
+const ServiceCard = ({ icon, title, description, path, navigate, accent }) => {
     return (
         <div 
             className="service-card-dashboard" 
+            style={{ '--service-accent': accent }}
             onClick={() => navigate(path)}
         >
             <span className="card-icon-dashboard">{icon}</span>
-            <p className="card-title-dashboard">{title}</p>
+            <div className="service-card-dashboard-copy">
+                <p className="card-title-dashboard">{title}</p>
+                <span>{description}</span>
+            </div>
+            <span className="service-card-dashboard-action"><LiaArrowRightSolid size={18} /></span>
         </div>
     );
+};
+
+const getAvatarSrc = (avatarBase64) => {
+    if (!avatarBase64) return null;
+    if (avatarBase64.startsWith('http')) return avatarBase64;
+    if (avatarBase64.startsWith('data:image')) return avatarBase64;
+    return `data:image/jpeg;base64,${avatarBase64}`;
 };
 
 // --- Componente Principal: DashboardPage ---
 const DashboardPage = () => {
     const navigate = useNavigate(); 
-    const { currentUser: user, loading } = useAuth(); // Corrigido: usa currentUser e o renomeia para user
+    const { currentUser: user, loading, role } = useAuth(); // Corrigido: usa currentUser e o renomeia para user
+    const { settings } = useSystemControl();
     
     // Estados para os dados do perfil do usuário
     const [loggedInUserData, setLoggedInUserData] = useState(null);
     const [, setLoadingLoggedInUserData] = useState(true);
     
-    // 2. Dados do Grid de Serviços (Principais)
-    // O ideal é que o path reflita o ítem do menu lateral
-    const serviceGridItems = [
-        { title: 'Procon', icon: <LiaBookOpenSolid />, path: '/procon-atendimentos' },
-        { title: 'Atendimento Jurídico', icon: <LiaBalanceScaleLeftSolid />, path: '/juridico' },
-        { title: 'Balcão do Cidadão', icon: <LiaUserFriendsSolid />, path: '/balcao' },
-        { title: 'Ouvidoria', icon: <LiaUserAstronautSolid />, path: '/ouvidoria' },
-        { title: 'Procuradoria da Mulher', icon: <LiaFemaleSolid />, path: '/procuradoria' },
-        { title: 'Vereadores', icon: <LiaUsersSolid />, path: '/vereadores' },
-        // Pode adicionar mais se necessário
-    ];
+    const configuredHomeModules = Array.isArray(settings.appHomeModules)
+        ? settings.appHomeModules
+        : DEFAULT_APP_HOME_MODULES;
+    const visibleServiceGridItems = configuredHomeModules
+        .filter((id, index, list) => APP_HOME_MODULE_IDS.includes(id) && list.indexOf(id) === index)
+        .map(id => SYSTEM_MODULES.find(module => module.id === id))
+        .filter(Boolean)
+        .flatMap(module => {
+        const portalPath = module.userPaths[0];
+        const administrativeFieldModule = ['contratos', 'almoxarifado', 'patrimonio', 'manutencao', 'frotas'].includes(module.id);
+        const surface = administrativeFieldModule ? 'app' : 'portal';
+        const canOpenPortal = portalPath && canAccessModule(settings, role, user?.email, module.id, surface);
+        const presentation = MODULE_PRESENTATION[module.id];
+
+        if (!canOpenPortal || !presentation) return [];
+        const Icon = presentation.icon;
+        return [{ id: module.id, title: module.name, description: module.description, icon: <Icon />, path: portalPath, accent: presentation.accent }];
+    });
     
     // Handler para navegação do menu lateral
     const handleMenuItemClick = (path) => {
@@ -60,17 +131,17 @@ const DashboardPage = () => {
         }
 
         const userId = user.uid;
-        const userRef = ref(db, 'users/' + userId);
         try {
-            const snapshot = await get(userRef);
+            const userRef = doc(firestore, 'users', userId);
+            const snapshot = await getDoc(userRef);
             if (snapshot.exists()) {
-                const userData = snapshot.val();
+                const userData = snapshot.data();
                 setLoggedInUserData({
                     uid: userId,
                     nome: userData.name || user.email || 'Usuário',
                     email: user.email,
                     tipo: userData.tipo || 'Cidadão', // Busca o tipo do banco de dados
-                    avatar: userData.avatarBase64 || null, // Adiciona o avatar ao estado
+                    avatar: userData.avatarUrl || userData.avatarBase64 || null, // Prioriza URL do Storage
                 });
             } else {
                 // Caso o perfil não exista, usa dados básicos do Auth
@@ -108,13 +179,14 @@ const DashboardPage = () => {
             <Sidebar onItemClick={handleMenuItemClick} />
 
             {/* 2. Conteúdo Principal */}
-            <div className="dashboard-content">
+            <div className="dashboard-content user-dashboard-content">
                {/* Cabeçalho da Imagem */}
-                <header className="page-header-container">
+                <header className="page-header-container user-dashboard-hero">
                     
                     <div className="header-title-section">
-                        <h1>Câmara Municipal de Pacatuba</h1>
-                        <p>Seja bem-vindo ao Portal de Serviços</p>
+                        <span className="user-dashboard-eyebrow">Portal de Serviços</span>
+                        <h1>{settings.tenant?.name}</h1>
+                        <p>Olá, {loggedInUserData?.nome?.split(' ')[0] || 'cidadão'}. Resolva seus atendimentos de forma simples, acompanhe solicitações e acesse os serviços digitais da Câmara.</p>
                     </div>
                     <div className="user-profile">
                         <div className="user-text">
@@ -122,8 +194,8 @@ const DashboardPage = () => {
                             <p className="user-type-display">{loggedInUserData?.tipo || 'Cidadão'}</p>
                         </div>
                         <div className="user-avatar">
-                            {loggedInUserData?.avatar ? (
-                                <img src={`data:image/png;base64,${loggedInUserData.avatar}`} alt="Avatar do usuário" className='user-avatar' />
+                            {getAvatarSrc(loggedInUserData?.avatar) ? (
+                                <img src={getAvatarSrc(loggedInUserData.avatar)} alt="Avatar do usuário" className='user-avatar' />
                             ) : (
                                 <div className="user-avatar-placeholder" /> // Mantém um placeholder se não houver imagem
                             )}
@@ -132,16 +204,43 @@ const DashboardPage = () => {
                     
                 </header>
 
+                <section className="user-dashboard-summary">
+                    <button type="button" className="user-dashboard-summary-card" onClick={() => navigate('/balcao')}>
+                        <LiaBellSolid size={24} />
+                        <span>
+                            <strong>Meus atendimentos</strong>
+                            <small>Acompanhe solicitações e mensagens recentes</small>
+                        </span>
+                    </button>
+                    <button type="button" className="user-dashboard-summary-card" onClick={() => navigate('/perfil')}>
+                        <LiaIdCardSolid size={24} />
+                        <span>
+                            <strong>Perfil e segurança</strong>
+                            <small>Atualize seus dados e preferências</small>
+                        </span>
+                    </button>
+                </section>
+
+                <div className="user-dashboard-section-heading">
+                    <div>
+                        <h2>Serviços em destaque</h2>
+                        <p>Serviços definidos pela Câmara para a Home e liberados para o seu perfil.</p>
+                    </div>
+                </div>
+
                 <main className="services-grid-main">
-                    {serviceGridItems.map((item) => (
+                    {visibleServiceGridItems.map((item) => (
                         <ServiceCard 
-                            key={item.title}
+                            key={item.id}
                             icon={item.icon}
                             title={item.title}
+                            description={item.description}
                             path={item.path}
+                            accent={item.accent}
                             navigate={navigate}
                         />
                     ))}
+                    {!visibleServiceGridItems.length && <p className="dashboard-empty-services">Nenhum serviço foi configurado para a Home.</p>}
                 </main>
                 
                 <footer className="dashboard-footer">

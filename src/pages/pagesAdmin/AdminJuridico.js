@@ -1,10 +1,15 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ref, query, onValue, update, push, set, serverTimestamp, get } from 'firebase/database';
+import { 
+    collection, addDoc, serverTimestamp as fsTimestamp,
+    query, orderBy, limit, getDocs, doc, getDoc, updateDoc
+} from "../../services/firebaseApi.js";
 import Chart from 'chart.js/auto';
-import { onAuthStateChanged } from 'firebase/auth';
-import { db, auth } from '../../firebase';
+import { onAuthStateChanged } from "../../services/firebaseApi.js";
+import { auth, firestore } from "../../services/firebaseApi.js";
+import config from '../../config';
 import AdminSidebar from '../../components/AdminSidebar';
+import { uploadFileToStorage } from '../../utils/firebaseStorageUtils';
 import { LiaTimesSolid, LiaUploadSolid, LiaPaperPlane } from "react-icons/lia";
 
 // =============================================================
@@ -27,10 +32,10 @@ const SolicitacaoJuridicoModal = ({ solicitacao, onClose, onStatusChange, onSend
                     return;
                 }
                 setLoadingProfile(true);
-                const userRef = ref(db, `users/${userId}`);
                 try {
-                    const snapshot = await get(userRef);
-                    setConsumerProfile(snapshot.exists() ? snapshot.val() : solicitacao.dadosUsuario);
+                    const userDocRef = doc(firestore, 'users', userId);
+                    const snapshot = await getDoc(userDocRef);
+                    setConsumerProfile(snapshot.exists() ? snapshot.data() : solicitacao.dadosUsuario);
                 } catch (error) {
                     console.error("Erro ao buscar perfil do consumidor:", error);
                     setConsumerProfile(solicitacao.dadosUsuario);
@@ -106,6 +111,7 @@ const SolicitacaoJuridicoModal = ({ solicitacao, onClose, onStatusChange, onSend
                                 <option value="Aguardando Atendimento">Aguardando Atendimento</option>
                                 <option value="Em Análise">Em Análise</option>
                                 <option value="Concluído">Concluído</option>
+                                <option value="Cancelado">Cancelado</option>
                             </select>
                         </div>
                         <button onClick={handleStatusSave} className="btn-primary" style={{ alignSelf: 'flex-end', height: '45px' }}>Salvar Status</button>
@@ -164,15 +170,19 @@ const AdminJuridicoDashboard = () => {
         return () => unsubscribe();
     }, [navigate]);
 
-    useEffect(() => {
-        if (!isAuthReady) return;
+    // Leitura única com limite (economiza downloads)
+    const fetchSolicitacoes = useCallback(async () => {
+        setLoading(true);
+        try {
+            const solicitacoesRef = collection(firestore, 'atendimento-juridico');
+            const q = query(solicitacoesRef, orderBy('dataSolicitacao', 'desc'), limit(200));
+            const snapshot = await getDocs(q);
+            
+            const fetchedSolicitacoes = snapshot.docs.map(docSnap => ({ 
+                id: docSnap.id, 
+                ...docSnap.data() 
+            }));
 
-        const solicitacoesRef = ref(db, 'atendimento-juridico');
-        const q = query(solicitacoesRef);
-
-        const unsubscribe = onValue(q, (snapshot) => {
-            const data = snapshot.val();
-            const fetchedSolicitacoes = data ? Object.keys(data).map(key => ({ id: key, ...data[key] })) : [];
             setSolicitacoes(fetchedSolicitacoes);
 
             const counts = fetchedSolicitacoes.reduce((acc, item) => {
@@ -187,12 +197,17 @@ const AdminJuridicoDashboard = () => {
                 orderedCounts[status] = counts[status] || 0;
             });
             setStatusCounts(orderedCounts);
-        }, (error) => {
-            console.error("Erro ao buscar solicitações jurídicas:", error);
-        });
+        } catch (error) {
+            console.error('Erro ao buscar solicitações jurídicas:', error);
+        } finally {
+            setLoading(false);
+        }
+    }, []);
 
-        return () => unsubscribe();
-    }, [isAuthReady]);
+    useEffect(() => {
+        if (!isAuthReady) return;
+        fetchSolicitacoes();
+    }, [isAuthReady, fetchSolicitacoes]);
 
     useEffect(() => {
         if (!chartRef.current || Object.keys(statusCounts).length === 0) return;
@@ -250,63 +265,93 @@ const AdminJuridicoDashboard = () => {
     const handleCloseModal = () => setSelectedSolicitacao(null);
 
     const sendNotification = async (solicitacao) => {
-        if (!solicitacao.userId || solicitacao.userId === 'anonimo') {
-            console.log("Usuário anônimo, notificação não enviada.");
+        if (!solicitacao.userId || solicitacao.userId === 'anonimo' || !solicitacao.dadosUsuario?.email) {
+            console.log("Usuário anônimo ou sem e-mail, notificação não enviada.");
             return;
         }
 
-        const notificacoesRef = ref(db, 'notifications');
-        const newNotificationRef = push(notificacoesRef);
-        await set(newNotificationRef, {
+        const cityName = config.cityCollection.charAt(0).toUpperCase() + config.cityCollection.slice(1);
+        const notificationTitle = `Sua solicitação para o Atendimento Jurídico foi atualizada.`;
+        const notificationDescription = `Abra o aplicativo da Câmara Municipal de ${cityName} para acompanhar os detalhes. Protocolo: ${solicitacao.id}.`;
+
+        // 1. Salva a notificação no app
+        const notificacoesRef = collection(firestore, 'notifications');
+        await addDoc(notificacoesRef, {
             isRead: false,
             protocolo: solicitacao.id,
             targetUserId: solicitacao.userId,
-            timestamp: serverTimestamp(),
-            tituloNotification: "Sua solicitação para o Atendimento Juridico teve movimentação.",
-            descricaoNotification: "Abra agora mesmo o aplicativo da Câmara Municipal de Pacatuba para acompanhar.",
+            timestamp: fsTimestamp(),
+            tituloNotification: notificationTitle,
+            descricaoNotification: notificationDescription,
             userEmail: solicitacao.dadosUsuario.email,
             userId: solicitacao.userId
+        });
+
+        // 2. Adiciona a um nó 'mail' para ser processado por um serviço de e-mail
+        const mailRef = collection(firestore, 'mail');
+        await addDoc(mailRef, {
+            to: solicitacao.dadosUsuario.email,
+            message: {
+                subject: notificationTitle,
+                html: `<p>${notificationTitle}</p><p>${notificationDescription}</p>`,
+            },
+            timestamp: fsTimestamp()
         });
     };
 
     const handleStatusChange = async (solicitacaoId, newStatus) => {
-        const solicitacaoRef = ref(db, `atendimento-juridico/${solicitacaoId}`);
-        await update(solicitacaoRef, { status: newStatus });
+        const solicitacaoRef = doc(firestore, 'atendimento-juridico', solicitacaoId);
+        let updateData = { status: newStatus };
+        if (newStatus === 'Concluído' || newStatus === 'Cancelado') {
+            updateData.deletionTimestamp = Date.now() + 5 * 24 * 60 * 60 * 1000;
+        } else {
+            updateData.deletionTimestamp = null;
+        }
+        await updateDoc(solicitacaoRef, updateData);
         await sendNotification({ ...selectedSolicitacao, id: solicitacaoId, status: newStatus });
         alert('Status atualizado com sucesso!');
         handleCloseModal();
+        fetchSolicitacoes(); // Atualiza a lista
     };
 
     const handleSendMessage = async (solicitacaoId, messageText) => {
-        const messagesRef = ref(db, `atendimento-juridico/${solicitacaoId}/messages`);
-        const newMessageRef = push(messagesRef);
-        await set(newMessageRef, {
+        const solicitacaoRef = doc(firestore, 'atendimento-juridico', solicitacaoId);
+        const newMessageId = Date.now().toString();
+        const newMessage = {
             text: messageText,
             sender: 'admin',
-            timestamp: serverTimestamp(),
-        });
+            timestamp: new Date().toISOString(),
+        };
+        await updateDoc(solicitacaoRef, { [`messages.${newMessageId}`]: newMessage });
         await sendNotification({ ...selectedSolicitacao, id: solicitacaoId });
         alert('Mensagem enviada com sucesso!');
     };
 
     const handleAdminFileUpload = async (solicitacaoId, file) => {
         if (!file) return;
-        const reader = new FileReader();
-        reader.readAsDataURL(file);
-        reader.onload = async () => {
-            const fileData = { name: file.name, type: file.type, data: reader.result, sender: 'admin', timestamp: serverTimestamp() };
-            const solicitacaoRef = ref(db, `atendimento-juridico/${solicitacaoId}`);
-            try {
-                const snapshot = await get(solicitacaoRef);
-                const solicitacaoAtual = snapshot.val();
-                const arquivosAtuais = solicitacaoAtual.arquivos || [];
-                const novosArquivos = [...arquivosAtuais, fileData];
-                await update(solicitacaoRef, { arquivos: novosArquivos });
-                alert("Arquivo enviado com sucesso!");
-            } catch (error) {
-                alert("Falha ao enviar o arquivo.");
-            }
-        };
+        try {
+            const folderPath = `atendimento-juridico/admin-uploads/${solicitacaoId}`;
+            const uploadResult = await uploadFileToStorage(file, folderPath);
+
+            const fileData = { 
+                name: file.name, 
+                type: file.type, 
+                url: uploadResult.url,
+                data: uploadResult.url, 
+                sender: 'admin', 
+                timestamp: fsTimestamp() 
+            };
+
+            const solicitacaoRef = doc(firestore, 'atendimento-juridico', solicitacaoId);
+            const snapshot = await getDoc(solicitacaoRef);
+            const solicitacaoAtual = snapshot.data();
+            const arquivosAtuais = solicitacaoAtual.arquivos || [];
+            await updateDoc(solicitacaoRef, { arquivos: [...arquivosAtuais, fileData] });
+            alert("Arquivo enviado com sucesso!");
+        } catch (error) {
+            console.error("Erro no upload admin:", error);
+            alert("Falha ao enviar o arquivo.");
+        }
     };
 
     const statusTabs = ['Todas', 'Aguardando Atendimento', 'Em Análise', 'Concluído'];
@@ -323,6 +368,9 @@ const AdminJuridicoDashboard = () => {
                     <div className="header-title-section">
                         <h1>Administração Jurídica</h1>
                         <p>Visão geral das solicitações de atendimento</p>
+                        <button onClick={fetchSolicitacoes} className="btn-secondary" disabled={loading} style={{ marginTop: '8px', fontSize: '0.85rem' }}>
+                            ↻ Atualizar dados
+                        </button>
                     </div>
                     <div className="user-profile">
                         <div className="user-text">

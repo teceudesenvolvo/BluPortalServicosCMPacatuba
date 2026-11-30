@@ -1,13 +1,8 @@
 {
-  "short_name": "Portal CMP",
+  "short_name": "CM Pacatuba",
   "name": "Portal de Serviços - CM Pacatuba",
   "description": "Seu acesso fácil e rápido ao Poder Legislativo Municipal de Pacatuba.",
   "icons": [
-    {
-      "src": "favicon.ico",
-      "sizes": "64x64 32x32 24x24 16x16",
-      "type": "image/x-icon"
-    },
     {
       "src": "logo192.png",
       "type": "image/png",
@@ -19,7 +14,9 @@
       "sizes": "512x512"
     }
   ],
-  "start_url": ".",
+  "id": "/portal-servicos",
+  "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "theme_color": "#00128A",
   "background_color": "#ffffff"

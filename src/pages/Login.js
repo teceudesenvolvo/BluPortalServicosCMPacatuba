@@ -1,71 +1,34 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { signInWithEmailAndPassword, sendPasswordResetEmail } from 'firebase/auth';
+import { signInWithEmailAndPassword, sendPasswordResetEmail } from "../services/firebaseApi.js";
 
 // Importa o hook de autenticação e a instância do auth
 import { useAuth } from '../contexts/FirebaseAuthContext';
-import { auth, db } from '../firebase';
-import { ref, get } from 'firebase/database';
-
-import Brasao from '../assets/logo-pacatuba.png';
-import Logo from '../assets/logo-pacatuba-azul.png';
+import { auth } from "../services/firebaseApi.js";
+ 
+import Brasao from '../assets/logo-pacatuba.png'; // Logo redonda/brasão
+import Logo from '../assets/logo-pacatuba-azul.png'; // Logo horizontal
+import { useSystemControl } from '../contexts/SystemControlContext';
 
 const LoginPage = () => {
+    const { settings } = useSystemControl();
     const navigate = useNavigate();
-    const { currentUser } = useAuth(); // Monitora o estado atual do usuário
+    const { currentUser, role, roleLoading } = useAuth();
 
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
     const [error, setError] = useState(null);
     const [loading, setLoading] = useState(false);
 
+    // Todos os perfis iniciam pelo dashboard após a autenticação.
+    const redirectUser = useCallback(() => navigate(role && role !== 'Cidadão' ? '/admin-dashboard' : '/dashboard', { replace: true }), [navigate, role]);
+
     // Efeito para redirecionar se o usuário já estiver logado.
     useEffect(() => {
-        if (currentUser) {
-            const checkUserTypeAndRedirect = async (user) => {
-                // Busca o tipo de usuário no Realtime Database
-                const userRef = ref(db, `users/${user.uid}`);
-                const snapshot = await get(userRef);
-
-                if (snapshot.exists()) {
-                    const userData = snapshot.val();
-                    const userType = userData.tipo;
-
-                    // Redireciona com base no tipo de usuário
-                    switch (userType) {
-                        case 'Admin':
-                            navigate('/admin-users', { replace: true });
-                            break;
-                        case 'Vereador':
-                            navigate('/admin-vereadores', { replace: true });
-                            break;
-                        case 'Juridico':
-                            navigate('/admin-juridico', { replace: true });
-                            break;
-                        case 'Procuradoria':
-                            navigate('/admin-procuradoria', { replace: true });
-                            break;
-                        case 'Procon':
-                            navigate('/admin-procon', { replace: true });
-                            break;
-                        case 'Ouvidoria':
-                            navigate('/admin-ouvidoria', { replace: true });
-                            break;
-                        case 'Balcão':
-                            navigate('/admin-balcao', { replace: true });
-                            break;
-                        default: // Cidadão ou tipo não definido
-                            navigate('/dashboard', { replace: true });
-                    }
-                } else {
-                    // Se não encontrar perfil, vai para o dashboard padrão
-                    navigate('/dashboard', { replace: true });
-                }
-            };
-
-            checkUserTypeAndRedirect(currentUser);
+        if (currentUser && !roleLoading) {
+            redirectUser();
         }
-    }, [currentUser, navigate]);
+    }, [currentUser, redirectUser, roleLoading]);
 
     // Evita renderizar o formulário de login se o usuário já estiver logado e o redirecionamento estiver prestes a acontecer.
     if (currentUser) {
@@ -78,59 +41,22 @@ const LoginPage = () => {
         setLoading(true);
 
         try {
-            // Chama a função de login do Firebase
-            const userCredential = await signInWithEmailAndPassword(auth, email, password);
-            const user = userCredential.user;
+            // Apenas realiza o login. O hook `useEffect` acima será acionado
+            // automaticamente quando o `currentUser` for atualizado pelo `useAuth`
+            // e cuidará do redirecionamento.
+            await signInWithEmailAndPassword(auth, email, password);
+            // Não é preciso fazer mais nada aqui. O redirecionamento é reativo.
 
-            // Busca o tipo de usuário no Realtime Database
-            const userRef = ref(db, `users/${user.uid}`);
-            const snapshot = await get(userRef);
-
-            if (snapshot.exists()) {
-                const userData = snapshot.val();
-                const userType = userData.tipo;
-
-                // Redireciona com base no tipo de usuário
-                switch (userType) {
-                    case 'Admin':
-                        navigate('/admin-users', { replace: true });
-                        break;
-                    case 'Vereador':
-                        navigate('/admin-vereadores', { replace: true });
-                        break;
-                    case 'Juridico':
-                        navigate('/admin-juridico', { replace: true });
-                        break;
-                    case 'Procuradoria':
-                        navigate('/admin-procuradoria', { replace: true });
-                        break;
-                    case 'Procon':
-                        navigate('/admin-procon', { replace: true });
-                        break;
-                    case 'Ouvidoria':
-                        navigate('/admin-ouvidoria', { replace: true });
-                        break;
-                    case 'Balcão':
-                        navigate('/admin-balcao', { replace: true });
-                        break;
-                    default: // Cidadão ou tipo não definido
-                        navigate('/dashboard', { replace: true });
-                }
-            } else {
-                // Se não encontrar perfil, vai para o dashboard padrão
-                navigate('/dashboard', { replace: true });
-            }
         } catch (err) {
             console.error("Erro de login:", err);
             setLoading(false);
 
-            // Tratamento de erros comuns do Firebase (em Português)
-            if (err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password') {
+            // Tratamento de erros comuns do Firebase (em Português), unificando mensagens
+            // para maior segurança e simplicidade. O código 'auth/invalid-credential' é mais recente.
+            if (['auth/user-not-found', 'auth/wrong-password', 'auth/invalid-email', 'auth/invalid-credential'].includes(err.code)) {
                 setError('Credenciais inválidas. Verifique seu e-mail e senha.');
-            } else if (err.code === 'auth/invalid-email') {
-                setError('O formato do e-mail é inválido.');
             } else if (err.code === 'auth/too-many-requests') {
-                setError('Acesso temporariamente bloqueado. Tente novamente mais tarde.');
+                setError('Acesso temporariamente bloqueado por muitas tentativas. Tente novamente mais tarde.');
             } else {
                 setError('Ocorreu um erro ao tentar logar. Tente novamente.');
             }
@@ -159,8 +85,8 @@ const LoginPage = () => {
                 <div className="logo-section">
                     {/* Substitua pela imagem real do brasão */}
                     <img
-                        src={Brasao}
-                        alt="Brasão de Pacatuba"
+                        src={settings.branding?.loginCoverUrl || Brasao}
+                        alt={settings.branding?.logoAlt || settings.tenant?.name || 'Identidade da Câmara'}
                         className="brasao"
                     />
                 </div>
@@ -171,14 +97,14 @@ const LoginPage = () => {
             <div className="login-right-panel">
                 <div className="login-form-box">
                     <img
-                        src={Logo}
-                        alt="Logo Pacatuba"
+                        src={settings.branding?.logoUrl || Logo}
+                        alt={settings.branding?.logoAlt || settings.tenant?.name || 'Logo da Câmara'}
                         className="logo-horizontal"
                         style={{ height: '50px', marginBottom: '40px' }}
                     />
                     <div className='div-portal-title'>
                         <p className="portal-title">Seja bem-vindo</p>
-                        <h2 className="portal-subtitle">Portal de Serviços</h2>
+                        <h2 className="portal-subtitle">{settings.tenant?.portalTitle || 'Portal de Serviços'}</h2>
                     </div>
 
                     <form onSubmit={handleLogin}>

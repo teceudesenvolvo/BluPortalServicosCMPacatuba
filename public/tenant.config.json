@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "security": {
+    "rootEmails": []
+  },
+  "tenant": {
+    "name": "Câmara Municipal de Pacatuba",
+    "shortName": "Câmara de Pacatuba",
+    "slug": "pacatuba",
+    "city": "Pacatuba",
+    "state": "CE",
+    "portalTitle": "Portal de Serviços",
+    "address": "",
+    "postalCode": "",
+    "phone": "",
+    "email": "",
+    "website": ""
+  },
+  "design": {
+    "primaryColor": "#025AA1",
+    "secondaryColor": "#0284C7",
+    "accentColor": "#F59E0B",
+    "backgroundColor": "#F3F8FE",
+    "textColor": "#10233F",
+    "borderRadius": 14,
+    "fontFamily": "Inter, system-ui, sans-serif"
+  },
+  "branding": {
+    "logoUrl": "",
+    "compactLogoUrl": "",
+    "faviconUrl": "",
+    "loginCoverUrl": "",
+    "logoAlt": "Câmara Municipal de Pacatuba"
+  },
+  "integrations": {
+    "publicApiUrl": "",
+    "youtubeApiUrl": "",
+    "appDownloadUrl": "",
+    "androidStoreUrl": "",
+    "iosStoreUrl": "",
+    "privacyUrl": "",
+    "supportEmail": ""
+  }
+}

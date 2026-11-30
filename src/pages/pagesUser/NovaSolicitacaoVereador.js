@@ -2,8 +2,8 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/FirebaseAuthContext';
 import Sidebar from '../../components/Sidebar';
-import { db } from '../../firebase';
-import { ref, get, push, set, serverTimestamp, query, orderByChild, equalTo } from 'firebase/database';
+import { firestore } from "../../services/firebaseApi.js";
+import { collection, query, where, getDocs, addDoc, serverTimestamp, doc, getDoc } from "../../services/firebaseApi.js";
 
 // Ícones
 import { LiaPaperPlane, LiaArrowLeftSolid } from "react-icons/lia";
@@ -21,6 +21,7 @@ const NovaSolicitacaoVereador = () => {
         dataPreferencial: '',
         horarioPreferencial: 'Manhã',
         descricao: '',
+        categoriaDemanda: 'Atendimento no gabinete',
     });
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
@@ -31,15 +32,14 @@ const NovaSolicitacaoVereador = () => {
     useEffect(() => {
         const fetchVereadores = async () => {
             try {
-                const usersRef = ref(db, 'users');
-                const q = query(usersRef, orderByChild('tipo'), equalTo('Vereador'));
-                const snapshot = await get(q);
+                const usersRef = collection(firestore, 'users');
+                const q = query(usersRef, where('tipo', '==', 'Vereador'));
+                const snapshot = await getDocs(q);
 
-                if (snapshot.exists()) {
-                    const data = snapshot.val();
-                    const vereadoresList = Object.keys(data).map(key => ({
-                        uid: key, // O ID do usuário agora é o UID
-                        ...data[key]
+                if (!snapshot.empty) {
+                    const vereadoresList = snapshot.docs.map(docSnap => ({
+                        uid: docSnap.id,
+                        ...docSnap.data()
                     }));
                     setVereadores(vereadoresList);
                 } else {
@@ -55,11 +55,11 @@ const NovaSolicitacaoVereador = () => {
 
     const fetchUserProfile = useCallback(async () => {
         if (!currentUser) return;
-        const userRef = ref(db, 'users/' + currentUser.uid);
         try {
-            const snapshot = await get(userRef);
+            const userRef = doc(firestore, 'users', currentUser.uid);
+            const snapshot = await getDoc(userRef);
             if (snapshot.exists()) {
-                setLoggedInUserData(snapshot.val());
+                setLoggedInUserData(snapshot.data());
             }
         } catch (error) {
             console.error("Erro ao buscar perfil do usuário:", error);
@@ -109,15 +109,16 @@ const NovaSolicitacaoVereador = () => {
                 address: loggedInUserData?.address || 'Não informado',
                 neighborhood: loggedInUserData?.neighborhood || 'Não informado',
                 city: loggedInUserData?.city || 'Não informado',
+                birthDate: loggedInUserData?.birthDate || loggedInUserData?.dataNascimento || loggedInUserData?.nascimento || '',
             };
 
-            const novaSolicitacaoRef = push(ref(db, 'solicitacoes-vereadores'));
-
-            await set(novaSolicitacaoRef, {
+            await addDoc(collection(firestore, 'solicitacoes-vereadores'), {
                 dadosSolicitacao: formData,
                 dadosUsuario: dadosUsuarioParaSalvar,
                 userId: currentUser.uid,
-                status: 'Aguardando Confirmação',
+                status: 'Aguardando Análise',
+                tipoDemanda: formData.categoriaDemanda,
+                gabineteId: formData.vereadorId,
                 dataSolicitacao: serverTimestamp(),
             });
 
@@ -134,7 +135,7 @@ const NovaSolicitacaoVereador = () => {
     return (
         <div className="dashboard-layout">
             <Sidebar onItemClick={(path) => navigate(path)} />
-            <div className="dashboard-content">
+            <div className="dashboard-content council-request-page">
                 <header className="page-header-container">
                     <div className="header-title-section">
                         <h1>Câmara Municipal de Pacatuba</h1>
@@ -163,6 +164,12 @@ const NovaSolicitacaoVereador = () => {
                             </select>
                         </div>
 
+                        <div className="form-group">
+                            <label htmlFor="categoriaDemanda">Tipo de demanda *</label>
+                            <select id="categoriaDemanda" name="categoriaDemanda" value={formData.categoriaDemanda} onChange={handleChange} required>
+                                <option>Atendimento no gabinete</option><option>Poda de árvores</option><option>Tapa-buracos</option><option>Iluminação pública</option><option>Limpeza urbana</option><option>Fiscalização de serviço público</option><option>Outra demanda comunitária</option>
+                            </select>
+                        </div>
                         <div className="form-group">
                             <label htmlFor="assunto">Assunto *</label>
                             <input type="text" id="assunto" name="assunto" value={formData.assunto} onChange={handleChange} required />

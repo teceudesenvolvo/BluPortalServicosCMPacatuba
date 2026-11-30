@@ -1,10 +1,14 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ref, query, onValue, update, push, set, serverTimestamp, get } from 'firebase/database';
+import { 
+    collection, query, getDocs, getDoc, doc, updateDoc, addDoc, serverTimestamp as fsTimestamp, orderBy, limit
+} from "../../services/firebaseApi.js";
 import Chart from 'chart.js/auto'; // Importa Chart.js
-import { onAuthStateChanged } from 'firebase/auth';
-import { db, auth } from '../../firebase'; // Importa as instâncias corretas do Firebase
+import { onAuthStateChanged } from "../../services/firebaseApi.js";
+import { auth, firestore } from "../../services/firebaseApi.js"; // Importa as instâncias corretas do Firebase
+import config from '../../config'; // Importa a configuração
 import AdminSidebar from '../../components/AdminSidebar'; // Importa o novo Sidebar de Admin
+import { uploadFileToStorage } from '../../utils/firebaseStorageUtils';
 import { LiaTimesSolid, LiaPaperclipSolid, LiaUploadSolid, LiaPaperPlane } from "react-icons/lia";
 
 // =============================================================
@@ -33,12 +37,12 @@ const ComplaintDetailsModal = ({ denuncia, onClose, onStatusChange, onSendMessag
 
                 setLoadingProfile(true);
                 // 3. Busca o perfil mais recente do usuário na coleção 'users' usando o userId.
-                const userRef = ref(db, `users/${userId}`);
-                console.log(userRef);
+        const userDocRef = doc(firestore, config.cityCollection, 'users', userId);
+                console.log(userDocRef);
                 try {
-                    const snapshot = await get(userRef);
+                    const snapshot = await getDoc(userDocRef);
                     // Se o perfil atual existir, use-o. Senão, use os dados do momento da reclamação.
-                    setConsumerProfile(snapshot.exists() ? snapshot.val() : denuncia.userDataAtTimeOfComplaint);
+                    setConsumerProfile(snapshot.exists() ? snapshot.data() : denuncia.userDataAtTimeOfComplaint);
                 } catch (error) {
                     console.error("Erro ao buscar perfil atual do consumidor:", error);
                     setConsumerProfile(denuncia.userDataAtTimeOfComplaint); // Em caso de erro, também usa o fallback.
@@ -60,6 +64,32 @@ const ComplaintDetailsModal = ({ denuncia, onClose, onStatusChange, onSendMessag
 
     const handleStatusSave = () => {
         onStatusChange(denuncia.id, newStatus);
+    };
+
+    const handleMigrateFile = async (file, index) => {
+        if (!file.data || !file.data.startsWith('data:')) return;
+        try {
+            const response = await fetch(file.data);
+            const blob = await response.blob();
+            const convertedFile = new File([blob], file.name, { type: file.type });
+            
+            const folderPath = `denuncias-procon/migrated/${denuncia.id}`;
+            const uploadResult = await uploadFileToStorage(convertedFile, folderPath);
+            
+            const itemRef = doc(firestore, config.cityCollection, 'denuncias-procon', denuncia.id, 'arquivos', String(index));
+            
+            await updateDoc(itemRef, {
+                url: uploadResult.url,
+                data: uploadResult.url
+            });
+            
+            file.url = uploadResult.url;
+            file.data = uploadResult.url;
+            alert("Arquivo migrado com sucesso!");
+        } catch (error) {
+            console.error("Erro na migração:", error);
+            alert("Falha ao migrar arquivo.");
+        }
     };
 
     const handleFileUpload = (e) => {
@@ -139,13 +169,32 @@ const ComplaintDetailsModal = ({ denuncia, onClose, onStatusChange, onSendMessag
                                 <option value="Pendente">Pendente</option>
                                 <option value="Em Negociação">Em Negociação</option>
                                 <option value="Finalizada">Finalizada</option>
+                                <option value="Cancelado">Cancelado</option>
+                                <option value="Documentação Reprovada">Documentação Reprovada</option>
+                                <option value="Documentação Reenviada">Documentação Reenviada</option>
                             </select>
                         </div>
                         <button onClick={handleStatusSave} className="btn-primary" style={{ alignSelf: 'flex-end', height: '45px' }}>Salvar Status</button>
                     </div>
-                    <div className="detail-item"><strong>Arquivos do Usuário:</strong>
-                        {denuncia.arquivos?.length > 0 ? denuncia.arquivos.map(file => <a href={file.data} target="_blank" rel="noopener noreferrer" key={file.name} className="file-link"><LiaPaperclipSolid /> {file.name}</a>) : "Nenhum arquivo enviado."}
-                    </div>
+                    <div className="detail-item" style={{ marginTop: '10px' }}><strong>Arquivos do Usuário:</strong></div>
+                    {denuncia.arquivos?.length > 0 ? (
+                        <ul className="file-list" style={{ marginTop: '5px', paddingLeft: '20px' }}>
+                            {denuncia.arquivos.map((file, index) => (
+                                <li key={index} style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '5px' }}>
+                                    <a href={file.url || file.data} target="_blank" rel="noopener noreferrer" className="file-link">
+                                        <LiaPaperclipSolid /> {file.name}
+                                    </a>
+                                    {file.data?.startsWith('data:') && (
+                                        <button onClick={() => handleMigrateFile(file, index)} className="btn-secondary" style={{ padding: '2px 8px', fontSize: '0.7rem' }}>
+                                            <LiaUploadSolid /> Migrar para Storage
+                                        </button>
+                                    )}
+                                </li>
+                            ))}
+                        </ul>
+                    ) : (
+                        <p className="detail-description">Nenhum arquivo enviado.</p>
+                    )}
 
                     <hr />
                     <h4>Mensagens</h4>
@@ -207,18 +256,18 @@ const AdminProconDashboard = () => {
         return () => unsubscribe();
     }, [navigate]);
 
-    // 2. Listener do Firestore
-    useEffect(() => {
-        if (!isAuthReady || !userId) return;
-
-        const denunciasRef = ref(db, 'denuncias-procon');
-        
-        // Consultar todas as denúncias
-        const q = query(denunciasRef);
-
-        const unsubscribe = onValue(q, (snapshot) => {
-            const data = snapshot.val();
-            const fetchedDenuncias = data ? Object.keys(data).map(key => ({ id: key, ...data[key] })) : [];
+    // Leitura única com limite (economiza downloads)
+    const fetchDenuncias = useCallback(async () => {
+        setLoading(true);
+        try {
+            const denunciasRef = collection(firestore, config.cityCollection, 'denuncias-procon');
+            const q = query(denunciasRef, orderBy('createdAt', 'desc'), limit(200));
+            const snapshot = await getDocs(q);
+            const fetchedDenuncias = snapshot.docs.map(docSnap => ({ 
+                id: docSnap.id, 
+                ...docSnap.data() 
+            }))
+                .sort((a, b) => (b.createdAt || b.timestamp || 0) - (a.createdAt || a.timestamp || 0));
             
             setDenuncias(fetchedDenuncias);
             
@@ -229,8 +278,7 @@ const AdminProconDashboard = () => {
                 return acc;
             }, {});
 
-            // Define um conjunto padrão de status para o gráfico, garantindo ordem
-            const fixedStatuses = ['Em Análise', 'Pendente', 'Finalizada', 'Em Negociação', 'Não Classificado'];
+            const fixedStatuses = ['Em Análise', 'Pendente', 'Finalizada', 'Em Negociação', 'Documentação Reprovada', 'Documentação Reenviada', 'Não Classificado'];
             
             const orderedCounts = {};
             fixedStatuses.forEach(status => {
@@ -238,14 +286,17 @@ const AdminProconDashboard = () => {
             });
 
             setStatusCounts(orderedCounts);
-            
-        }, (error) => {
-            console.error("Erro ao buscar denúncias:", error);
-            // Implementar tratamento de erro na UI, se necessário
-        });
+        } catch (error) {
+            console.error('Erro ao buscar denúncias:', error);
+        } finally {
+            setLoading(false);
+        }
+    }, []);
 
-        return () => unsubscribe();
-    }, [isAuthReady, userId]);
+    useEffect(() => {
+        if (!isAuthReady || !userId) return;
+        fetchDenuncias();
+    }, [isAuthReady, userId, fetchDenuncias]);
 
     // 3. Efeito para renderizar/atualizar o Chart.js
     useEffect(() => {
@@ -331,58 +382,88 @@ const AdminProconDashboard = () => {
         setSelectedDenuncia(null);
     };
 
-    const sendNotification = async (denuncia) => {
+    const sendNotification = async (denuncia, customMessage) => {
         if (!denuncia.userId || denuncia.userId === 'anonimo') {
             console.log("Usuário anônimo, notificação não enviada.");
             return;
         }
 
         // Busca o perfil do usuário para garantir que os dados estão atualizados
-        const userRef = ref(db, `users/${denuncia.userId}`);
+    const userDocRef = doc(firestore, config.cityCollection, 'users', denuncia.userId);
         let userProfile = denuncia.userDataAtTimeOfComplaint; // Fallback
 
         try {
-            const snapshot = await get(userRef);
+            const snapshot = await getDoc(userDocRef);
             if (snapshot.exists()) {
-                userProfile = snapshot.val();
+                userProfile = snapshot.data();
             }
         } catch (error) {
             console.error("Erro ao buscar perfil do usuário para notificação:", error);
         }
 
-        if (!userProfile || !userProfile.email) return; // Não envia se não encontrar o email
+        if (!userProfile || !userProfile.email) {
+            console.log("Usuário sem e-mail, notificação não enviada.");
+            return;
+        }
 
-        const notificacoesRef = ref(db, 'notifications');
-        const newNotificationRef = push(notificacoesRef);
-        await set(newNotificationRef, {
+        const cityName = config.cityCollection.charAt(0).toUpperCase() + config.cityCollection.slice(1);
+        const notificationTitle = customMessage?.title || `Sua reclamação no Procon foi atualizada.`;
+        const notificationDescription = customMessage?.body || `Abra o aplicativo da Câmara Municipal de ${cityName} para acompanhar os detalhes. Protocolo: ${denuncia.id}.`;
+
+        // 1. Salva a notificação no app
+        const notificacoesRef = collection(firestore, config.cityCollection, 'notifications');
+        await addDoc(notificacoesRef, {
             isRead: false,
             protocolo: denuncia.id,
             targetUserId: denuncia.userId,
-            timestamp: serverTimestamp(),
-            tituloNotification: "Sua solicitação para o Procon teve movimentação.",
-            descricaoNotification: "Abra agora mesmo o aplicativo da Câmara Municipal de Pacatuba para acompanhar.",
+            timestamp: fsTimestamp(),
+            tituloNotification: notificationTitle,
+            descricaoNotification: notificationDescription,
             userEmail: userProfile.email,
             userId: denuncia.userId
+        });
+
+        // 2. Adiciona a um nó 'mail' para ser processado por um serviço de e-mail
+        const mailRef = collection(firestore, 'mail');
+        await addDoc(mailRef, {
+            to: userProfile.email,
+            message: {
+                subject: notificationTitle,
+                html: `<p>${notificationTitle}</p><p>${notificationDescription}</p>`,
+            },
+            timestamp: fsTimestamp()
         });
     };
 
     const handleStatusChange = async (denunciaId, newStatus) => {
-        const denunciaRef = ref(db, `denuncias-procon/${denunciaId}`);
-        await update(denunciaRef, { status: newStatus });
-        await sendNotification({ ...selectedDenuncia, id: denunciaId, status: newStatus });
+        const denunciaRef = doc(firestore, config.cityCollection, 'denuncias-procon', denunciaId);
+        let updateData = { status: newStatus };
+        if (newStatus === 'Finalizada' || newStatus === 'Cancelado') {
+            updateData.deletionTimestamp = Date.now() + 5 * 24 * 60 * 60 * 1000;
+        } else {
+            updateData.deletionTimestamp = null;
+        }
+        await updateDoc(denunciaRef, updateData);
+        await sendNotification(
+            { ...selectedDenuncia, id: denunciaId, status: newStatus },
+            { title: "Alteração de Status Procon", body: `Sua reclamação teve o status alterado para: ${newStatus}.` }
+        );
         alert('Status atualizado com sucesso!');
         handleCloseModal();
+        fetchDenuncias(); // Atualiza a lista
     };
 
     const handleSendMessage = async (denunciaId, messageText) => {
-        const messagesRef = ref(db, `denuncias-procon/${denunciaId}/messages`);
-        const newMessageRef = push(messagesRef);
-        await set(newMessageRef, {
+    const messagesRef = collection(firestore, config.cityCollection, 'denuncias-procon', denunciaId, 'messages');
+        await addDoc(messagesRef, {
             text: messageText,
             sender: 'admin',
-            timestamp: serverTimestamp(),
+            timestamp: fsTimestamp(),
         });
-        await sendNotification({ ...selectedDenuncia, id: denunciaId });
+        await sendNotification(
+            { ...selectedDenuncia, id: denunciaId },
+            { title: "Resposta do Procon disponível", body: `O Procon enviou uma nova mensagem: "${messageText}"` }
+        );
         alert('Mensagem enviada com sucesso!');
     };
 
@@ -394,39 +475,34 @@ const AdminProconDashboard = () => {
             alert("O arquivo excede o limite de 5MB.");
             return;
         }
+        
+        try {
+            const folderPath = `denuncias-procon/admin-uploads/${denunciaId}`;
+            const uploadResult = await uploadFileToStorage(file, folderPath);
 
-        const reader = new FileReader();
-        reader.readAsDataURL(file);
-        reader.onload = async () => {
             const fileData = {
                 name: file.name,
                 type: file.type,
-                data: reader.result,
+                url: uploadResult.url,
+                data: uploadResult.url,
                 sender: 'admin',
-                timestamp: serverTimestamp(),
+                timestamp: fsTimestamp(),
             };
 
-            const denunciaRef = ref(db, `denuncias-procon/${denunciaId}`);
-            try {
-                const snapshot = await get(denunciaRef);
-                const denunciaAtual = snapshot.val();
-                const arquivosAtuais = denunciaAtual.arquivos || [];
-                const novosArquivos = [...arquivosAtuais, fileData];
-
-                await update(denunciaRef, { arquivos: novosArquivos });
-                alert("Arquivo enviado com sucesso!");
-            } catch (error) {
-                alert("Falha ao enviar o arquivo.");
-                console.error("Erro ao fazer upload do arquivo:", error);
-            }
-        };
-        reader.onerror = () => {
-            alert("Erro ao ler o arquivo.");
-        };
+            const denunciaRef = doc(firestore, 'denuncias-procon', denunciaId);
+            const snapshot = await getDoc(denunciaRef);
+            const denunciaAtual = snapshot.data();
+            const arquivosAtuais = denunciaAtual.arquivos || [];
+            await updateDoc(denunciaRef, { arquivos: [...arquivosAtuais, fileData] });
+            alert("Arquivo enviado com sucesso!");
+        } catch (err) {
+            console.error("Erro no upload admin:", err);
+            alert("Falha ao enviar o arquivo.");
+        }
     };
 
     // Mapeamento de status para rótulos de tab
-    const statusTabs = ['Todas', 'Em Análise', 'Pendente', 'Finalizada', 'Em Negociação'];
+    const statusTabs = ['Todas', 'Em Análise', 'Pendente', 'Finalizada', 'Em Negociação', 'Documentação Reprovada', 'Documentação Reenviada'];
 
     if (!isAuthReady) {
         return <div className="loading-screen">Carregando autenticação...</div>;
@@ -442,6 +518,9 @@ const AdminProconDashboard = () => {
                     <div className="header-title-section">
                         <h1>Administração Procon</h1>
                         <p>Visão geral e atividades das denúncias</p>
+                        <button onClick={fetchDenuncias} className="btn-secondary" disabled={loading} style={{ marginTop: '8px', fontSize: '0.85rem' }}>
+                            ↻ Atualizar dados
+                        </button>
                     </div>
 
                     <div className="user-profile">

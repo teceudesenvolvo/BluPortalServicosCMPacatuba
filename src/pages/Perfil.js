@@ -2,17 +2,34 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 // Importações do Firebase
-import { ref, get, update } from 'firebase/database';
-import { signOut, sendPasswordResetEmail } from 'firebase/auth';
+import { doc, getDoc, updateDoc } from "../services/firebaseApi.js";
+import { signOut, sendPasswordResetEmail } from "../services/firebaseApi.js";
 import { useAuth } from '../contexts/FirebaseAuthContext';
-import { auth, db } from '../firebase';
+import { auth, firestore } from "../services/firebaseApi.js";
 import Sidebar from '../components/Sidebar'; // Sidebar do Cidadão
+import config from '../config'; // Importa a configuração
 import AdminSidebar from '../components/AdminSidebar'; // Sidebar do Admin
+import { uploadFileToStorage } from '../utils/firebaseStorageUtils'; // Novo import
 
 // Ícones
 import {
-    LiaUser, LiaLongArrowAltUpSolid, LiaLockSolid
+    LiaUser, LiaLongArrowAltUpSolid, LiaLockSolid, LiaEditSolid,
+    LiaEnvelopeSolid, LiaPhoneSolid, LiaIdCardSolid, LiaMapMarkedAltSolid,
+    LiaSaveSolid, LiaTimesSolid, LiaCameraSolid
 } from "react-icons/lia";
+
+const ESTADO_CIVIL_OPTIONS = [
+    { value: 'solteiro', label: 'Solteiro(a)' },
+    { value: 'casado', label: 'Casado(a)' },
+    { value: 'divorciado', label: 'Divorciado(a)' },
+    { value: 'viuvo', label: 'Viúvo(a)' },
+    { value: 'uniao-estavel', label: 'União estável' },
+];
+
+const getBirthMonthDay = (value) => {
+    if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(String(value))) return '';
+    return String(value).slice(5);
+};
 
 // *******************
 // Componente Principal: Perfil
@@ -26,6 +43,7 @@ const Perfil = () => {
     const [editableProfileData, setEditableProfileData] = useState(null); // Dados para edição
     const [loadingProfile, setLoadingProfile] = useState(true);
     const [isEditing, setIsEditing] = useState(false);
+    const [selectedAvatarFile, setSelectedAvatarFile] = useState(null); // Arquivo pendente pra upload
     const [error, setError] = useState(null);
 
     // 2. BUSCA E OBSERVAÇÃO DE DADOS DO PERFIL
@@ -39,14 +57,14 @@ const Perfil = () => {
         setError(null);
         
         const userId = userAuth.uid;
-        const userRef = ref(db, 'users/' + userId);
+        const userRef = doc(firestore, 'users', userId);
         
         try {
-            const snapshot = await get(userRef);
+            const snapshot = await getDoc(userRef);
             
             if (snapshot.exists()) {
                 // Se os dados existirem, carregue-os
-                const userData = snapshot.val();
+                const userData = snapshot.data();
                 setProfileData({
                     uid: userId,
                     name: userData.name || userAuth.displayName || 'Usuário',
@@ -57,7 +75,7 @@ const Perfil = () => {
             } else {
                 // Caso contrário, use dados básicos do Auth
                 setProfileData({ uid: userId, name: userAuth.displayName || 'Usuário', email: userAuth.email, tipo: 'Cidadão' });
-                console.warn("Documento de perfil não encontrado no Realtime Database.");
+                console.warn("Documento de perfil não encontrado no Firestore.");
             }
         } catch (error) {
             console.error("Erro ao buscar/criar dados do perfil:", error);
@@ -82,6 +100,7 @@ const Perfil = () => {
     const handleCancelEdit = () => {
         setIsEditing(false);
         setEditableProfileData(null);
+        setSelectedAvatarFile(null);
     };
 
     const handleProfileChange = (e) => {
@@ -92,9 +111,12 @@ const Perfil = () => {
     const handleImageChange = (e) => {
         const file = e.target.files[0];
         if (file) {
+            setSelectedAvatarFile(file); // Guarda o arquivo original para o Storage
+            
+            // Só para o preview instantâneo na tela (não vai pro banco)
             const reader = new FileReader();
             reader.onloadend = () => {
-                setEditableProfileData(prev => ({ ...prev, avatar: reader.result }));
+                setEditableProfileData(prev => ({ ...prev, avatarBase64: reader.result }));
             };
             reader.readAsDataURL(file);
         }
@@ -102,12 +124,30 @@ const Perfil = () => {
 
     const handleSave = async () => {
         if (!userAuth) return;
+        if (!editableProfileData?.estadoCivil) {
+            alert("Informe seu estado civil antes de salvar o perfil.");
+            return;
+        }
+
         setLoadingProfile(true);
-        const userRef = ref(db, 'users/' + userAuth.uid);
+        const userRef = doc(firestore, 'users', userAuth.uid);
+        
         try {
-            await update(userRef, editableProfileData);
-            setProfileData(editableProfileData); // Atualiza o estado principal
+            let dataToSave = { ...editableProfileData };
+            
+            // Se tiver um novo arquivo de imagem, envia pro Storage
+            if (selectedAvatarFile) {
+                const uploadResult = await uploadFileToStorage(selectedAvatarFile, `${config.cityCollection}/perfil/${userAuth.uid}`);
+                // Sobrecreve a chave antiga com a nova URL
+                dataToSave.avatarBase64 = uploadResult.url; 
+            }
+
+            dataToSave.aniversarioMesDia = getBirthMonthDay(dataToSave.dataNascimento);
+
+            await updateDoc(userRef, dataToSave);
+            setProfileData(dataToSave); // Atualiza o estado principal
             setIsEditing(false);
+            setSelectedAvatarFile(null);
             alert("Perfil atualizado com sucesso!");
         } catch (err) {
             console.error("Erro ao salvar perfil:", err);
@@ -150,9 +190,9 @@ const Perfil = () => {
         navigate(path);
     };
 
-    // Função para garantir que o avatar seja uma Data URL válida
     const getAvatarSrc = (avatarBase64) => {
         if (!avatarBase64) return null;
+        if (avatarBase64.startsWith('http')) return avatarBase64; // Já é uma URL migrada/nova!
         if (avatarBase64.startsWith('data:image')) return avatarBase64;
         return `data:image/jpeg;base64,${avatarBase64}`; // Assume um formato padrão se o prefixo estiver faltando
     };
@@ -164,18 +204,19 @@ const Perfil = () => {
     // Renderização do Perfil
     return (
         <div className="dashboard-layout">
-            {['Admin', 'Vereador', 'Juridico', 'Procuradoria', 'Procon', 'Ouvidoria', 'Balcão'].includes(profileData?.tipo) ? (
+            {['Admin', 'Vereador', 'Juridico', 'Procuradoria', 'Procon', 'Ouvidoria', 'Balcão', 'Recepção', 'Microempreendedor'].includes(profileData?.tipo) ? (
                 <AdminSidebar />
             ) : (
                 <Sidebar onItemClick={handleNavigation} />
             )}
-            <div className="dashboard-content">
+            <div className="dashboard-content profile-page-content">
                 
-                <header className="content-header">
+                <header className="content-header profile-page-header">
                     <div className="header-title-section">
                         {/* Aqui pode ir a logo da Pacatuba */}
+                        <span className="user-dashboard-eyebrow">Minha conta</span>
                         <h1>Câmara Municipal de Pacatuba</h1>
-                        <p>Portal de Serviços</p>
+                        <p>Gerencie seus dados, segurança e preferências do Portal de Serviços.</p>
                     </div>
                 </header>
 
@@ -188,7 +229,7 @@ const Perfil = () => {
                     </div>
                 ) : isEditing ? (
                     // MODO DE EDIÇÃO
-                    <div className="profile-container">
+                    <div className="profile-container modern-profile-container editing">
                         <div className="profile-summary">
                             <div className="profile-info">
                                 <div className="profile-avatar">
@@ -197,7 +238,7 @@ const Perfil = () => {
                                     ) : (
                                         <LiaUser />
                                     )}
-                                    <label htmlFor="avatar-upload" className="btn-edit-avatar">Alterar</label>
+                                    <label htmlFor="avatar-upload" className="btn-edit-avatar"><LiaCameraSolid size={16} /> Alterar</label>
                                     <input id="avatar-upload" type="file" accept="image/*" onChange={handleImageChange} style={{ display: 'none' }} />
                                 </div>
                                 <div className="profile-text">
@@ -212,7 +253,16 @@ const Perfil = () => {
                                 <div className="data-item-edit"><label>Nome:</label><input type="text" name="name" value={editableProfileData.name || ''} onChange={handleProfileChange} /></div>
                                 <div className="data-item-edit"><label>Telefone:</label><input type="tel" name="phone" value={editableProfileData.phone || ''} onChange={handleProfileChange} /></div>
                                 <div className="data-item-edit"><label>CPF:</label><input type="text" name="cpf" value={editableProfileData.cpf || ''} onChange={handleProfileChange} /></div>
-                                <div className="data-item-edit"><label>Estado Civil:</label><input type="text" name="estadoCivil" value={editableProfileData.estadoCivil || ''} onChange={handleProfileChange} /></div>
+                                <div className="data-item-edit">
+                                    <label>Estado Civil:</label>
+                                    <select name="estadoCivil" value={editableProfileData.estadoCivil || ''} onChange={handleProfileChange} required>
+                                        <option value="">Selecione...</option>
+                                        {ESTADO_CIVIL_OPTIONS.map((option) => (
+                                            <option key={option.value} value={option.value}>{option.label}</option>
+                                        ))}
+                                    </select>
+                                </div>
+                                <div className="data-item-edit"><label>Data de Nascimento:</label><input type="date" name="dataNascimento" value={editableProfileData.dataNascimento || ''} onChange={handleProfileChange} max={new Date().toISOString().slice(0, 10)} /></div>
                                 <div className="data-item-edit"><label>Sexo:</label><input type="text" name="sexo" value={editableProfileData.sexo || ''} onChange={handleProfileChange} /></div>
                             </div>
                             <div className="data-card">
@@ -227,13 +277,13 @@ const Perfil = () => {
                             </div>
                         </div>
                         <div className="profile-actions">
-                            <button className="btn-secondary" onClick={handleCancelEdit}>Cancelar</button>
-                            <button className="btn-primary" onClick={handleSave}>Salvar Alterações</button>
+                            <button className="btn-secondary" onClick={handleCancelEdit}><LiaTimesSolid size={18} /> Cancelar</button>
+                            <button className="btn-primary" onClick={handleSave}><LiaSaveSolid size={18} /> Salvar Alterações</button>
                         </div>
                     </div>
                 ) : (
                     // MODO DE VISUALIZAÇÃO
-                    <div className="profile-container">
+                    <div className="profile-container modern-profile-container">
                         {/* Sumário do Perfil */}
                         <div className="profile-summary">
                             <div className="profile-info">
@@ -247,12 +297,44 @@ const Perfil = () => {
                                 <div className="profile-text">
                                     <h2>{profileData.name}</h2>
                                     <p>{profileData.tipo}</p>
+                                    <span>{profileData.email}</span>
                                 </div>
                             </div>
                             <button className="btn-edit" onClick={handleEdit}>
-                                Editar
+                                <LiaEditSolid size={18} /> Editar Perfil
                             </button>
                         </div>
+
+                        <section className="profile-quick-grid">
+                            <article>
+                                <LiaEnvelopeSolid size={22} />
+                                <span>
+                                    <small>Email</small>
+                                    <strong>{profileData.email || 'N/A'}</strong>
+                                </span>
+                            </article>
+                            <article>
+                                <LiaPhoneSolid size={22} />
+                                <span>
+                                    <small>Telefone</small>
+                                    <strong>{profileData.phone || 'Não informado'}</strong>
+                                </span>
+                            </article>
+                            <article>
+                                <LiaIdCardSolid size={22} />
+                                <span>
+                                    <small>CPF</small>
+                                    <strong>{profileData.cpf || 'Não informado'}</strong>
+                                </span>
+                            </article>
+                            <article>
+                                <LiaMapMarkedAltSolid size={22} />
+                                <span>
+                                    <small>Cidade</small>
+                                    <strong>{profileData.city || 'Não informada'}</strong>
+                                </span>
+                            </article>
+                        </section>
 
                         {/* Dados Detalhados */}
                         <div className="data-sections-grid">
@@ -266,6 +348,7 @@ const Perfil = () => {
                                 <div className="data-item"><strong>Telefone:</strong><span>{profileData.phone || 'N/A'}</span></div>
                                 <div className="data-item"><strong>CPF:</strong><span>{profileData.cpf || 'N/A'}</span></div>
                                 <div className="data-item"><strong>Estado Civil:</strong><span>{profileData.estadoCivil || 'N/A'}</span></div>
+                                <div className="data-item"><strong>Data de Nascimento:</strong><span>{profileData.dataNascimento || 'N/A'}</span></div>
                                 <div className="data-item"><strong>Sexo:</strong><span>{profileData.sexo || 'N/A'}</span></div>
                             </div>
 
