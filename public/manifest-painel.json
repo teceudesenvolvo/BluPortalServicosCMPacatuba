@@ -5,16 +5,10 @@
   "description": "Painel de chamadas e filas de atendimento da Câmara Municipal de Pacatuba.",
   "icons": [
     {
-      "src": "/logo192.png",
+      "src": "/logo-pacatuba.png",
       "type": "image/png",
-      "sizes": "192x192",
-      "purpose": "any maskable"
-    },
-    {
-      "src": "/logo512.png",
-      "type": "image/png",
-      "sizes": "512x512",
-      "purpose": "any maskable"
+      "sizes": "784x754",
+      "purpose": "any"
     }
   ],
   "start_url": "/painel-atendimento?source=pwa",

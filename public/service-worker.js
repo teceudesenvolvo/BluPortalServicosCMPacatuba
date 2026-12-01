@@ -1,5 +1,5 @@
-const CACHE_NAME = 'camara-pacatuba-panel-v1';
-const APP_SHELL = ['/', '/manifest-painel.json', '/logo192.png', '/logo512.png'];
+const CACHE_NAME = 'camara-pacatuba-panel-v2';
+const APP_SHELL = ['/', '/manifest-painel.json', '/logo-pacatuba.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

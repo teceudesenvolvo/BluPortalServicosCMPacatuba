@@ -4,14 +4,10 @@
   "description": "Seu acesso fácil e rápido ao Poder Legislativo Municipal de Pacatuba.",
   "icons": [
     {
-      "src": "logo192.png",
+      "src": "/logo-pacatuba.png",
       "type": "image/png",
-      "sizes": "192x192"
-    },
-    {
-      "src": "logo512.png",
-      "type": "image/png",
-      "sizes": "512x512"
+      "sizes": "784x754",
+      "purpose": "any"
     }
   ],
   "id": "/portal-servicos",

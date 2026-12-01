@@ -194,7 +194,7 @@ const AdminWhatsApp = () => {
                 if (item.status !== 'waiting_human' || unreadCount <= (previousUnread.get(item.id) || 0)) return;
                 const title = 'Novo pedido de atendimento humano';
                 const body = `${item.name || item.phone || 'Um contato'} está aguardando na fila do WhatsApp.`;
-                const options = { body, icon: '/logo192.png', badge: '/logo192.png', tag: `whatsapp-human-${item.id}`, renotify: true, data: { url: '/admin-whatsapp' } };
+                const options = { body, icon: '/logo-pacatuba.png', badge: '/logo-pacatuba.png', tag: `whatsapp-human-${item.id}`, renotify: true, data: { url: '/admin-whatsapp' } };
                 navigator.serviceWorker?.getRegistration()
                     .then(registration => registration?.showNotification ? registration.showNotification(title, options) : new Notification(title, options))
                     .catch(() => new Notification(title, options));
