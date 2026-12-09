@@ -4,6 +4,8 @@ import makeWASocket, {
   BufferJSON,
   Browsers,
   DisconnectReason,
+  fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   initAuthCreds,
   normalizeMessageContent,
   downloadMediaMessage,
@@ -24,6 +26,11 @@ const statusRef = db.collection('whatsappRuntime').doc('session');
 const authRef = db.collection('whatsappPrivate').doc('baileysAuth');
 const authKeys = authRef.collection('keys');
 const logger = pino({level: 'silent'});
+const DEFAULT_ENABLED_WHATSAPP_SERVICE_MODULES = new Set([
+  'protocolo', 'esic', 'agendaVereadores', 'juridico', 'balcao', 'microempreendedor',
+  'mensagens', 'noticias', 'tvCamara', 'avaliacoes', 'ouvidoria', 'procuradoria',
+  'piel', 'escolaParlamento', 'procon',
+]);
 
 let socket = null;
 let connectionState = 'disconnected';
@@ -240,15 +247,45 @@ async function getActiveFlow() {
   return selected ? {id: selected.id, data: selected.data()} : null;
 }
 
-function formatFlowStep(step) {
+function getMainMenuStep(flow) {
+  return (flow?.steps || []).find(item => (item.type || ((item.options || []).length ? 'menu' : 'message')) === 'menu' && (item.options || []).length) || null;
+}
+
+function formatFlowStep(step, {canReturnToMainMenu = false, isMainMenu = false} = {}) {
   if (!step) return '';
   const type = step.type || ((step.options || []).length ? 'menu' : 'message');
   const message = String(step.message || '').trim();
-  if (type !== 'menu' || !(step.options || []).length) return message;
+  if (type !== 'menu' || !(step.options || []).length) {
+    if (!canReturnToMainMenu || !['service', 'file'].includes(type)) return message;
+    const backHint = type === 'file' ? 'Digite VOLTAR para retornar ao menu principal.' : 'Digite 0 para voltar ao menu principal.';
+    return [message, backHint].filter(Boolean).join('\n\n');
+  }
   const menu = step.options
     .filter(option => String(option.label || '').trim())
     .map((option, index) => `${index + 1}. ${String(option.label).trim()}`);
+  if (canReturnToMainMenu && !isMainMenu) menu.push('0. Voltar ao menu principal');
   return [message, ...menu].filter(Boolean).join('\n');
+}
+
+function formatActiveFlowStep(flow, step, conversationData = {}) {
+  const mainMenu = (flow?.steps || []).find(item => item.id === conversationData.activeFlowRootStepId) || getMainMenuStep(flow);
+  return formatFlowStep(step, {
+    canReturnToMainMenu: Boolean(mainMenu && step?.id !== mainMenu.id),
+    isMainMenu: step?.id === mainMenu?.id,
+  });
+}
+
+async function returnToMainMenu(flow, flowId, conversationRef, conversationData) {
+  const mainMenu = (flow.steps || []).find(item => item.id === conversationData.activeFlowRootStepId) || getMainMenuStep(flow);
+  if (!mainMenu) return '';
+  await conversationRef.set({
+    activeFlowId: flowId,
+    activeFlowStepId: mainMenu.id,
+    activeFlowRootStepId: mainMenu.id,
+    flowHistory: [],
+    activeServiceRequestId: admin.firestore.FieldValue.delete(),
+  }, {merge: true});
+  return formatFlowStep(mainMenu, {isMainMenu: true});
 }
 
 async function enterFlowStep(step, flow, flowId, conversationRef) {
@@ -265,14 +302,17 @@ async function enterFlowStep(step, flow, flowId, conversationRef) {
     else if (!notices.length) notices.push(flow.completionMessage || 'Atendimento concluído. Obrigado pelo contato.');
     return requestWhatsAppRating(flow, conversationRef, notices.filter(Boolean).join('\n\n'));
   }
+  const conversation = await conversationRef.get();
+  const flowHistory = Array.isArray(conversation.data()?.flowHistory) ? conversation.data().flowHistory : [];
   await conversationRef.set({activeFlowId, activeFlowStepId: current.id}, {merge: true});
-  notices.push(current.type === 'menu' || (!current.type && (current.options || []).length) ? formatFlowStep(current) : String(current.message || '').trim());
+  notices.push(formatActiveFlowStep(flow, current, conversation.data() || {}));
   return notices.filter(Boolean).join('\n\n');
 }
 
 async function requestWhatsAppRating(flow, conversationRef, closingMessage = '') {
   await conversationRef.set({
     activeFlowId: '', activeFlowStepId: '', activeServiceRequestId: admin.firestore.FieldValue.delete(),
+    flowHistory: [],
     status: 'closed', resolvedAt: admin.firestore.FieldValue.serverTimestamp(), whatsappRatingState: 'awaiting_score',
     whatsappRatingFlowName: String(flow?.name || 'Atendimento WhatsApp'),
   }, {merge: true});
@@ -413,12 +453,27 @@ async function chooseReplyForConversation(text, conversation, conversationRef, s
     if (flow?.active !== false && step) {
       const stepType = step.type || ((step.options || []).length ? 'menu' : 'message');
       if (stepType === 'informative') return enterFlowStep(step, flow, activeFlowId, conversationRef);
+      const flowHistory = Array.isArray(conversationData.flowHistory) ? conversationData.flowHistory : [];
+      const mainMenu = (flow.steps || []).find(item => item.id === conversationData.activeFlowRootStepId) || getMainMenuStep(flow);
+      const canReturnToMainMenu = Boolean(mainMenu && step.id !== mainMenu.id);
+      const backRequested = canReturnToMainMenu && (
+        stepType === 'file' ? normalized === 'voltar' :
+          ['menu', 'service'].includes(stepType) && ['0', 'voltar'].includes(normalized)
+      );
+      if (backRequested) {
+        const response = await returnToMainMenu(flow, activeFlowId, conversationRef, conversationData);
+        if (response) return response;
+      }
       if (stepType === 'service') {
         if (!String(step.moduleId || '').trim()) return 'Este serviço ainda não está configurado. Tente novamente mais tarde.';
         const portalSettings = await db.collection('system-control').doc('portal').get();
         const moduleSettings = portalSettings.data()?.modules?.[step.moduleId] || {};
-        if (moduleSettings.admin !== true && moduleSettings.portal !== true && moduleSettings.app !== true) {
-          await conversationRef.set({activeFlowId: '', activeFlowStepId: ''}, {merge: true});
+        const moduleDefaultEnabled = DEFAULT_ENABLED_WHATSAPP_SERVICE_MODULES.has(step.moduleId);
+        const moduleIsEnabled = ['admin', 'portal', 'app'].some(surface =>
+          typeof moduleSettings[surface] === 'boolean' ? moduleSettings[surface] : moduleDefaultEnabled,
+        );
+        if (!moduleIsEnabled) {
+          await conversationRef.set({activeFlowId: '', activeFlowStepId: '', flowHistory: []}, {merge: true});
           return 'Este serviço está temporariamente indisponível. Escolha outra opção.';
         }
         const requestRef = db.collection('whatsappServiceRequests').doc();
@@ -447,18 +502,20 @@ async function chooseReplyForConversation(text, conversation, conversationRef, s
         }
       const next = (flow.steps || []).find(item => item.id === step.nextStepId);
       if (next?.type === 'informative') {
-        await conversationRef.set({activeServiceRequestId: requestRef.id}, {merge: true});
+        await conversationRef.set({activeServiceRequestId: requestRef.id, flowHistory: [...flowHistory, step.id]}, {merge: true});
         return enterFlowStep(next, flow, activeFlowId, conversationRef);
       }
         if (next?.type === 'file') {
-          await conversationRef.set({activeFlowId, activeFlowStepId: next.id, activeServiceRequestId: requestRef.id}, {merge: true});
-          return next.message || (next.type === 'file' ? 'Envie os arquivos solicitados como documento ou foto.' : flow.completionMessage || 'Solicitação registrada.');
+          const nextHistory = [...flowHistory, step.id];
+          await conversationRef.set({activeFlowId, activeFlowStepId: next.id, activeServiceRequestId: requestRef.id, flowHistory: nextHistory}, {merge: true});
+          return formatActiveFlowStep(flow, next, conversationData) || 'Envie os arquivos solicitados como documento ou foto.';
         }
         if (next?.type && next.type !== 'message' && next.type !== 'menu') {
-          await conversationRef.set({activeFlowId, activeFlowStepId: next.id, activeServiceRequestId: requestRef.id}, {merge: true});
-          return next.message || '';
+          const nextHistory = [...flowHistory, step.id];
+          await conversationRef.set({activeFlowId, activeFlowStepId: next.id, activeServiceRequestId: requestRef.id, flowHistory: nextHistory}, {merge: true});
+          return formatActiveFlowStep(flow, next, conversationData);
         }
-        await conversationRef.set({activeFlowId: '', activeFlowStepId: '', activeServiceRequestId: admin.firestore.FieldValue.delete()}, {merge: true});
+        await conversationRef.set({activeFlowId: '', activeFlowStepId: '', flowHistory: [], activeServiceRequestId: admin.firestore.FieldValue.delete()}, {merge: true});
         return requestWhatsAppRating(flow, conversationRef, flow.completionMessage || 'Solicitação registrada. Obrigado pelo contato.');
       }
       if (stepType === 'file') {
@@ -467,7 +524,7 @@ async function chooseReplyForConversation(text, conversation, conversationRef, s
           if (nextStep?.type === 'informative') return enterFlowStep(nextStep, flow, activeFlowId, conversationRef);
           if (nextStep && nextStep.type !== 'message') await conversationRef.set({activeFlowStepId: nextStep.id}, {merge: true});
           else return requestWhatsAppRating(flow, conversationRef, nextStep?.message || flow.completionMessage || 'Arquivos recebidos. Solicitação registrada.');
-          return nextStep?.message || flow.completionMessage || 'Arquivos recebidos. Solicitação registrada.';
+          return formatActiveFlowStep(flow, nextStep, conversationData) || nextStep?.message || flow.completionMessage || 'Arquivos recebidos. Solicitação registrada.';
         }
         const content = normalizeMessageContent(incomingMessage?.message) || {};
         const mediaType = content.imageMessage ? 'image' : content.documentMessage ? 'document' : content.videoMessage ? 'video' : content.audioMessage ? 'audio' : '';
@@ -504,11 +561,11 @@ async function chooseReplyForConversation(text, conversation, conversationRef, s
             });
           }
           const total = attachments.length + 1;
-          if (total < Number(step.maxFiles || 3)) return `Arquivo ${total} de ${step.maxFiles || 3} recebido. Envie outro arquivo ou digite 0 para concluir.`;
+          if (total < Number(step.maxFiles || 3)) return `Arquivo ${total} de ${step.maxFiles || 3} recebido. Envie outro arquivo ou digite 0 para concluir.${canReturnToMainMenu ? ' Digite VOLTAR para retornar ao menu principal.' : ''}`;
           if (nextStep?.type === 'informative') return enterFlowStep(nextStep, flow, activeFlowId, conversationRef);
           if (nextStep && nextStep.type !== 'message') await conversationRef.set({activeFlowStepId: nextStep.id}, {merge: true});
           else return requestWhatsAppRating(flow, conversationRef, nextStep?.message || flow.completionMessage || 'Arquivos recebidos. Solicitação registrada.');
-          return nextStep?.message || flow.completionMessage || 'Arquivos recebidos. Solicitação registrada.';
+          return formatActiveFlowStep(flow, nextStep, conversationData) || nextStep?.message || flow.completionMessage || 'Arquivos recebidos. Solicitação registrada.';
         } catch (error) {
           console.error('Falha ao armazenar arquivo recebido pelo WhatsApp:', error.message);
           return 'Não consegui armazenar esse arquivo. Tente enviá-lo novamente.';
@@ -522,23 +579,28 @@ async function chooseReplyForConversation(text, conversation, conversationRef, s
       });
       if (!selected) return step.fallbackMessage || settings.fallbackMessage || 'Não entendi sua resposta. Escolha uma das opções disponíveis.';
       if (selected.action === 'handoff') {
-        await conversationRef.set({activeFlowId: '', activeFlowStepId: '', status: 'waiting_human', handoffRequestedAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});
+        await conversationRef.set({activeFlowId: '', activeFlowStepId: '', flowHistory: [], status: 'waiting_human', handoffRequestedAt: admin.firestore.FieldValue.serverTimestamp()}, {merge: true});
         return flow.handoffMessage || settings.handoffMessage || 'Vou encaminhar você para um atendente.';
       }
       const nextStep = (flow.steps || []).find(item => item.id === selected.nextStepId);
       if (!nextStep) {
         return requestWhatsAppRating(flow, conversationRef, flow.completionMessage || 'Atendimento concluído. Obrigado pelo contato.');
       }
-      if (nextStep.type === 'informative') return enterFlowStep(nextStep, flow, activeFlowId, conversationRef);
+      const nextHistory = [...flowHistory, step.id];
+      if (nextStep.type === 'informative') {
+        await conversationRef.set({flowHistory: nextHistory}, {merge: true});
+        return enterFlowStep(nextStep, flow, activeFlowId, conversationRef);
+      }
       if (!['menu'].includes(nextStep.type || ((nextStep.options || []).length ? 'menu' : 'message'))) {
         if (['service','file'].includes(nextStep.type)) {
-          await conversationRef.set({activeFlowId, activeFlowStepId: nextStep.id}, {merge: true});
-          return nextStep.message || '';
+          await conversationRef.set({activeFlowId, activeFlowStepId: nextStep.id, flowHistory: nextHistory}, {merge: true});
+          return formatActiveFlowStep(flow, nextStep, conversationData);
         }
+        await conversationRef.set({flowHistory: []}, {merge: true});
         return requestWhatsAppRating(flow, conversationRef, nextStep.message || flow.completionMessage || 'Atendimento concluído. Obrigado pelo contato.');
       }
-      await conversationRef.set({activeFlowId, activeFlowStepId: nextStep.id}, {merge: true});
-      return formatFlowStep(nextStep) || settings.fallbackMessage || '';
+      await conversationRef.set({activeFlowId, activeFlowStepId: nextStep.id, flowHistory: nextHistory}, {merge: true});
+      return formatActiveFlowStep(flow, nextStep, conversationData) || settings.fallbackMessage || '';
     }
     await conversationRef.set({activeFlowId: '', activeFlowStepId: ''}, {merge: true});
   }
@@ -554,7 +616,8 @@ async function chooseReplyForConversation(text, conversation, conversationRef, s
       }
       if (firstStep?.type === 'informative') return [settings.greetingMessage, await enterFlowStep(firstStep, flow, flowDoc.id, conversationRef)].filter(Boolean).join('\n\n');
       if (firstStep.type !== 'message' || (firstStep.options || []).length) {
-        await conversationRef.set({activeFlowId: flowDoc.id, activeFlowStepId: firstStep.id}, {merge: true});
+        const mainMenu = getMainMenuStep(flow);
+        await conversationRef.set({activeFlowId: flowDoc.id, activeFlowStepId: firstStep.id, activeFlowRootStepId: mainMenu?.id || firstStep.id, flowHistory: []}, {merge: true});
       }
       return [settings.greetingMessage, formatFlowStep(firstStep)].filter(Boolean).join('\n\n');
     }
@@ -575,7 +638,8 @@ async function chooseReplyForConversation(text, conversation, conversationRef, s
     }
     if (firstStep?.type === 'informative') return await enterFlowStep(firstStep, flow, flowDoc.id, conversationRef);
     if (firstStep.type !== 'message' || (firstStep.options || []).length) {
-      await conversationRef.set({activeFlowId: flowDoc.id, activeFlowStepId: firstStep.id}, {merge: true});
+      const mainMenu = getMainMenuStep(flow);
+      await conversationRef.set({activeFlowId: flowDoc.id, activeFlowStepId: firstStep.id, activeFlowRootStepId: mainMenu?.id || firstStep.id, flowHistory: []}, {merge: true});
     }
     return formatFlowStep(firstStep) || settings.fallbackMessage || '';
   }
@@ -683,6 +747,41 @@ async function handleIncomingBatch(batch) {
   }
 }
 
+async function resolveWhatsAppWebVersion() {
+  try {
+    const liveVersion = await fetchLatestWaWebVersion({
+      signal: AbortSignal.timeout(5000),
+    });
+    if (liveVersion.isLatest && Array.isArray(liveVersion.version)) {
+      console.info('Versão do WhatsApp Web obtida diretamente do serviço.', {
+        version: liveVersion.version.join('.'),
+      });
+      return liveVersion.version;
+    }
+    console.warn('Versão ao vivo do WhatsApp Web indisponível.', {
+      error: liveVersion.error?.message || 'A versão retornada não foi validada.',
+    });
+  } catch (error) {
+    console.warn('Consulta da versão ao vivo do WhatsApp Web falhou:', error.message);
+  }
+
+  try {
+    const baileysVersion = await fetchLatestBaileysVersion({
+      signal: AbortSignal.timeout(5000),
+    });
+    if (baileysVersion.isLatest && Array.isArray(baileysVersion.version)) {
+      console.warn('Usando versão publicada pelo Baileys como alternativa.', {
+        version: baileysVersion.version.join('.'),
+      });
+      return baileysVersion.version;
+    }
+  } catch (error) {
+    console.warn('Consulta da versão do Baileys falhou:', error.message);
+  }
+
+  throw new Error('Não foi possível obter uma versão atual do WhatsApp Web para conectar.');
+}
+
 async function startSocket() {
   if (connectionState === 'connected' && socket) return;
   if (startPromise) return startPromise;
@@ -690,9 +789,11 @@ async function startSocket() {
   startPromise = (async () => {
     console.info('Iniciando socket Baileys.');
     await setStatus('connecting', {lastError: ''});
+    const version = await resolveWhatsAppWebVersion();
     const auth = await loadAuthState();
     const activeSocket = makeWASocket({
       auth,
+      version,
       browser: Browsers.macOS('BluPortal'),
       logger,
       markOnlineOnConnect: false,
@@ -778,7 +879,17 @@ function scheduleReconnect() {
 async function superviseSocket() {
   if (manualDisconnect || startPromise || reconnectTimer || socket || connectionState === 'connected') return;
   try {
-    const snapshot = await authRef.get();
+    const [snapshot, runtimeSnapshot] = await Promise.all([
+      authRef.get(),
+      statusRef.get(),
+    ]);
+    // A logged-out session has revoked credentials. Do not race the explicit
+    // admin action that clears them and starts a fresh QR pairing.
+    if (runtimeSnapshot.data()?.status === 'logged_out') {
+      connectionState = 'logged_out';
+      qrDataUrl = '';
+      return;
+    }
     const credentials = snapshot.data()?.creds;
     const hasSavedAccount = Boolean(credentials?.me?.id);
     if (!hasSavedAccount) {
@@ -959,3 +1070,4 @@ process.on('SIGTERM', () => {
   socket?.end(undefined);
   process.exit(0);
 });
+

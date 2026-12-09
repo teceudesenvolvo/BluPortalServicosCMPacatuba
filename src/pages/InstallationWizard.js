@@ -49,7 +49,7 @@ const InstallationWizard = () => {
   const [step, setStep] = useState(hasRuntimeFirebaseConfig ? 2 : Number(saved.step || 0));
   const [firebaseText, setFirebaseText] = useState(saved.firebaseText || '');
   const [config, setConfig] = useState(saved.config || (hasRuntimeFirebaseConfig ? runtimeFirebaseConfig : {}));
-  const [tenant, setTenant] = useState(saved.tenant || { name: '', shortName: '', city: '', state: '', portalTitle: 'Portal de Serviços' });
+  const [tenant, setTenant] = useState(saved.tenant || { ...DEFAULT_CMS_SETTINGS.tenant });
   const [root, setRoot] = useState({ name: '', email: '', password: '', confirmation: '' });
   const [error, setError] = useState('');
   const [working, setWorking] = useState(false);

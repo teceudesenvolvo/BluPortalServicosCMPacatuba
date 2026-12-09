@@ -96,6 +96,7 @@ export const buildDefaultModuleSettings = () => Object.fromEntries(
 );
 
 export const DEFAULT_CMS_SETTINGS = {
+    popups: [],
     appHomeModules: DEFAULT_APP_HOME_MODULES,
     appHomeShortcuts: DEFAULT_APP_HOME_SHORTCUTS,
     appBottomBarModules: DEFAULT_APP_BOTTOM_BAR_MODULES,
@@ -194,3 +195,4 @@ export const DEFAULT_CMS_SETTINGS = {
 export const findModuleByPath = path => SYSTEM_MODULES.find(module => (
     [...module.adminPaths, ...module.userPaths].some(prefix => path === prefix || path.startsWith(`${prefix}/`))
 ));
+

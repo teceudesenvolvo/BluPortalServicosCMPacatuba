@@ -55,7 +55,7 @@ const HomePage = () => {
     const fallbackLogo = tenantSlug.includes('pacatuba') ? PacatubaLogo : '';
     const cmsLogo = settings.branding?.logoUrl || settings.branding?.compactLogoUrl || fallbackLogo;
     const handleLogoError = event => {
-        if (fallbackLogo && event.currentTarget.dataset.fallbackApplied !== 'true') {
+        if (event.currentTarget.dataset.fallbackApplied !== 'true') {
             event.currentTarget.dataset.fallbackApplied = 'true';
             event.currentTarget.src = fallbackLogo;
             return;
@@ -82,8 +82,14 @@ const HomePage = () => {
     useEffect(() => {
         let dismissed = false;
         try { dismissed = localStorage.getItem('app-popup-shown') === 'true'; } catch (_) { /* storage indisponível */ }
-        setShowAppPopup(Boolean(home.appPopupEnabled && appLinks.length && !dismissed));
-    }, [home.appPopupEnabled, appLinks.length]);
+        const now = Date.now();
+        const scheduledPopupOnHome = (settings.popups || []).some(popup => {
+            if (popup.active === false || (popup.targetModuleId && popup.targetModuleId !== 'all')) return false;
+            const end = popup.endAt ? new Date(popup.endAt).getTime() : Infinity;
+            return !end || now <= end;
+        });
+        setShowAppPopup(Boolean(home.appPopupEnabled && appLinks.length && !dismissed && !scheduledPopupOnHome));
+    }, [home.appPopupEnabled, appLinks.length, settings.popups]);
 
     useEffect(() => {
         let mounted = true;
@@ -186,7 +192,14 @@ const HomePage = () => {
             return;
         }
         const safePath = String(path || '').trim();
-        if (safePath.startsWith('/') && !safePath.startsWith('//')) navigate(safePath);
+        if (safePath.startsWith('/') && !safePath.startsWith('//')) {
+            navigate(safePath);
+            return;
+        }
+        try {
+            const destination = new URL(safePath);
+            if (['http:', 'https:'].includes(destination.protocol)) window.open(destination.href, '_blank', 'noopener,noreferrer');
+        } catch (_) { /* links incompletos são ignorados */ }
     }
 
     const handleQuickAccess = (path) => {
@@ -472,3 +485,4 @@ const popupStyles = {
 };
 
 export default HomePage;
+

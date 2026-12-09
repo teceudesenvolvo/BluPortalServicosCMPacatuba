@@ -14,7 +14,10 @@ export const SystemControlProvider = ({ children }) => {
         let active = true;
         const mergeSettings = data => setSettings(current => ({
             ...current, ...data,
-            modules: { ...current.modules, ...(data.modules || {}) },
+            modules: Object.fromEntries(Object.keys({ ...current.modules, ...(data.modules || {}) }).map(moduleId => [
+                moduleId,
+                { ...(current.modules?.[moduleId] || {}), ...(data.modules?.[moduleId] || {}) },
+            ])),
             tenant: { ...current.tenant, ...(data.tenant || {}) },
             design: { ...current.design, ...(data.design || {}) },
             branding: { ...current.branding, ...(data.branding || {}) },
@@ -68,6 +71,7 @@ export const SystemControlProvider = ({ children }) => {
         if (settings.branding?.faviconUrl) {
             let favicon = document.querySelector("link[rel='icon']");
             if (!favicon) { favicon = document.createElement('link'); favicon.rel = 'icon'; document.head.appendChild(favicon); }
+            favicon.type = 'image/x-icon';
             favicon.href = settings.branding.faviconUrl;
         }
         if (settings.tenant?.portalTitle) document.title = settings.tenant.portalTitle;
@@ -78,3 +82,4 @@ export const SystemControlProvider = ({ children }) => {
 };
 
 export const useSystemControl = () => useContext(SystemControlContext);
+
